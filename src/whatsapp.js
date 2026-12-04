@@ -4,31 +4,57 @@ const {
     fetchLatestBaileysVersion,
     downloadMediaMessage,
     makeCacheableSignalKeyStore,
-    isJidBroadcast,
-    isJidNewsletter,
     jidNormalizedUser,
     ALL_WA_PATCH_NAMES
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const QRCode = require('qrcode');
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const axios = require('axios');
 const { useSQLiteAuthState, deleteSQLiteSession, listSavedSessionIds } = require('./sqliteAuthState');
 const globalDirectory = require('./globalDirectory');
 
-const BASE_DIR = path.join(__dirname, '..');
-const GROUP_CACHE_TTL_MS = 5 * 60 * 1000;
-const STORE_SAVE_DEBOUNCE_MS = 30000;
-const MAX_MESSAGES_PER_CHAT = 50;
-const MAX_STATUS_MESSAGES = 300;
-const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
-const RECONNECT_BASE_DELAY_MS = 3000;
-const RECONNECT_MAX_DELAY_MS = 5 * 60 * 1000;
-const RECONNECT_STABLE_MS = 60 * 1000;
-const RECONNECT_MAX_ATTEMPTS = Number(process.env.RECONNECT_MAX_ATTEMPTS) || 8;
-const WA_VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const {
+    BASE_DIR,
+    GROUP_CACHE_TTL_MS,
+    STORE_SAVE_DEBOUNCE_MS,
+    MAX_MESSAGES_PER_CHAT,
+    MAX_STATUS_MESSAGES,
+    STATUS_TTL_MS,
+    RECONNECT_BASE_DELAY_MS,
+    RECONNECT_MAX_DELAY_MS,
+    RECONNECT_STABLE_MS,
+    RECONNECT_MAX_ATTEMPTS,
+    WA_VERSION_CACHE_TTL_MS,
+    sessions,
+    pendingDeliveryAcks,
+    deliveredMessageIds,
+    isStatusJid,
+    isIgnoredJid,
+    shouldIgnoreSocketJid,
+    getCachedGroup,
+    setCachedGroup,
+    normalizeUserJid,
+    getPhoneVariants,
+    normalizeChatTargetJid,
+    unwrapBaileysMessageContent
+} = require('./whatsapp/state');
+const { markMessageDelivered, waitForDeliveryAck } = require('./whatsapp/deliveryAck');
+const {
+    getWebhooks,
+    saveWebhooks,
+    getWebhook,
+    setWebhook,
+    deleteWebhook,
+    getSessionSettings,
+    getOnlineStatus,
+    setOnlineStatus,
+    getButtonSettings,
+    setButtonSettings,
+    getWebhookSecret,
+    buildWebhookHeaders,
+    getPersistedLabels,
+    savePersistedLabels
+} = require('./whatsapp/persistence');
+const { sendWebhook } = require('./whatsapp/webhooks');
 
 const waLogger = pino({ level: process.env.WA_LOG_LEVEL || 'error' });
 
@@ -76,31 +102,6 @@ function computeReconnectDelayMs(attempt) {
     return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
-// Estrutura global para guardar múltiplas sessões
-const sessions = {};
-
-// Mapa em memória para aguardar confirmação de entrega (2 checks / status >= 3)
-// Chave: `${sessionId}:${messageId}` -> Valor: callback de resolução
-const pendingDeliveryAcks = new Map();
-const deliveredMessageIds = new Set();
-
-const WEBHOOKS_FILE = path.join(BASE_DIR, 'webhooks.json');
-const SESSION_SETTINGS_FILE = path.join(BASE_DIR, 'session_settings.json');
-
-function isStatusJid(jid) {
-    return jid === 'status@broadcast';
-}
-
-function isIgnoredJid(jid) {
-    if (!jid) return false;
-    return isJidBroadcast(jid) || isJidNewsletter(jid) || isStatusJid(jid);
-}
-
-function shouldIgnoreSocketJid(jid) {
-    if (isStatusJid(jid)) return false;
-    return isIgnoredJid(jid);
-}
-
 /**
  * Workaround para Baileys 7.0.0-rc14 (issue #2858 / PRs #2866 e #2883).
  *
@@ -132,251 +133,6 @@ function installStatusStanzaAck(sock, sessionId) {
     console.log(`[${sessionId}] Workaround ativo: ack de stanzas <status> (Baileys #2858).`);
 }
 
-function getCachedGroup(sessionId, jid) {
-    const cache = sessions[sessionId]?.groupCache;
-    if (!cache || !jid) return undefined;
-    const entry = cache.get(jid);
-    if (!entry) return undefined;
-    if (entry.expiresAt <= Date.now()) {
-        cache.delete(jid);
-        return undefined;
-    }
-    return entry.data;
-}
-
-function setCachedGroup(sessionId, group) {
-    const cache = sessions[sessionId]?.groupCache;
-    if (!cache || !group?.id) return;
-    cache.set(group.id, {
-        data: group,
-        expiresAt: Date.now() + GROUP_CACHE_TTL_MS
-    });
-}
-
-function markMessageDelivered(sessionId, messageId) {
-    if (!messageId) return;
-    const key = `${sessionId}:${messageId}`;
-    deliveredMessageIds.add(key);
-    setTimeout(() => deliveredMessageIds.delete(key), 120000); // Limpa cache após 2 min
-
-    if (pendingDeliveryAcks.has(key)) {
-        const resolveFn = pendingDeliveryAcks.get(key);
-        pendingDeliveryAcks.delete(key);
-        resolveFn(true);
-    }
-}
-
-/**
- * Aguarda até que o WhatsApp confirme a entrega no aparelho (status >= 3 ou receipt)
- * Retorna true se entregue dentro do timeout, ou false se expirou (possível bloqueio silencioso)
- */
-function waitForDeliveryAck(sessionId, messageId, timeoutMs = 12000) {
-    const key = `${sessionId}:${messageId}`;
-    if (deliveredMessageIds.has(key)) {
-        return Promise.resolve(true);
-    }
-
-    return new Promise((resolve) => {
-        const timer = setTimeout(() => {
-            if (pendingDeliveryAcks.has(key)) {
-                pendingDeliveryAcks.delete(key);
-                resolve(false);
-            }
-        }, timeoutMs);
-
-        pendingDeliveryAcks.set(key, (delivered) => {
-            clearTimeout(timer);
-            resolve(delivered);
-        });
-    });
-}
-
-function getWebhooks() {
-    if (!fs.existsSync(WEBHOOKS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(WEBHOOKS_FILE, 'utf8')); } catch (e) { return {}; }
-}
-
-function saveWebhooks(data) {
-    fs.writeFileSync(WEBHOOKS_FILE, JSON.stringify(data, null, 2));
-}
-
-function getWebhook(sessionId) {
-    const entry = getWebhooks()[sessionId];
-    // Suporta tanto string quanto objeto { url, secret }
-    const url = entry && typeof entry === 'object' ? entry.url : entry;
-    if (url) return url;
-
-    // Fallback padrão: usado apenas quando a sessão não tem webhook próprio
-    // e a função está explicitamente ativada via env.
-    const fallbackEnabled = String(process.env.WEBHOOK_FALLBACK_ENABLED || '').toLowerCase() === 'true';
-    const fallbackUrl = process.env.WEBHOOK_FALLBACK_URL || process.env.WEBHOOK_URL;
-    if (fallbackEnabled && fallbackUrl) return fallbackUrl;
-
-    return null;
-}
-
-function setWebhook(sessionId, url, secret, options = {}) {
-    const data = getWebhooks();
-    if (secret) {
-        data[sessionId] = {
-            url,
-            secret,
-            signMode: options.signMode || 'simple',
-            secretHeader: options.secretHeader
-        };
-    } else {
-        data[sessionId] = url;
-    }
-    saveWebhooks(data);
-}
-
-function deleteWebhook(sessionId) {
-    const data = getWebhooks();
-    if (data[sessionId]) {
-        delete data[sessionId];
-        saveWebhooks(data);
-    }
-}
-
-function getSessionSettings() {
-    if (!fs.existsSync(SESSION_SETTINGS_FILE)) return {};
-    try {
-        const settings = JSON.parse(fs.readFileSync(SESSION_SETTINGS_FILE, 'utf8'));
-        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-            return {};
-        }
-        return settings;
-    } catch (e) {
-        return {};
-    }
-}
-
-function getOnlineStatus(sessionId) {
-    return getSessionSettings()[sessionId]?.showOnline === true;
-}
-
-async function setOnlineStatus(sessionId, showOnline) {
-    const settings = getSessionSettings();
-    settings[sessionId] = { ...settings[sessionId], showOnline };
-    fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
-
-    const session = sessions[sessionId];
-    if (session?.connectionStatus === 'connected' && session.sock) {
-        try {
-            await session.sock.sendPresenceUpdate(showOnline ? 'available' : 'unavailable');
-        } catch (error) {
-            throw new Error(`Preferência salva, mas falhou ao atualizar a presença atual: ${error.message}`);
-        }
-    }
-}
-
-// Configurações de proteção para envio de botões (Pix / 2FA)
-function getButtonSettings(sessionId) {
-    const sessConfig = getSessionSettings()[sessionId] || {};
-    return {
-        mode: sessConfig.buttonMode || process.env.BUTTONS_MODE || 'smart_fallback', // 'smart_fallback' | 'dual' | 'text_only' | 'button_only'
-        fallbackTimeoutMs: Number(sessConfig.fallbackTimeoutMs) || Number(process.env.BUTTONS_FALLBACK_TIMEOUT_MS) || 12000
-    };
-}
-
-function setButtonSettings(sessionId, { mode, fallbackTimeoutMs }) {
-    const validModes = ['smart_fallback', 'dual', 'text_only', 'button_only'];
-    const cleanMode = validModes.includes(mode) ? mode : 'smart_fallback';
-    const cleanTimeout = Math.max(3000, Math.min(60000, Number(fallbackTimeoutMs) || 12000));
-
-    const settings = getSessionSettings();
-    settings[sessionId] = {
-        ...settings[sessionId],
-        buttonMode: cleanMode,
-        fallbackTimeoutMs: cleanTimeout
-    };
-    fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
-    return getButtonSettings(sessionId);
-}
-
-// Secret do webhook por sessão: retorna { secret, mode } ou null se não cadastrado.
-// O secret pode ser persistido em webhooks.json como { url, secret } ou espelhando
-// o env global. Se não houver secret cadastrado, o webhook roda sem assinatura (como hoje).
-function getWebhookSecret(sessionId) {
-    const data = getWebhooks();
-    const entry = data[sessionId];
-    if (entry && typeof entry === 'object' && entry.secret) {
-        return {
-            secret: entry.secret,
-            mode: entry.signMode || entry.secretMode || 'simple',
-            header: entry.secretHeader || process.env.WEBHOOK_SECRET_HEADER || 'x-webhook-secret'
-        };
-    }
-    if (getWebhook(sessionId)) {
-        const envSecret = process.env.WEBHOOK_SECRET;
-        if (envSecret) {
-            return {
-                secret: envSecret,
-                mode: process.env.WEBHOOK_SECRET_MODE || 'simple',
-                header: process.env.WEBHOOK_SECRET_HEADER || 'x-webhook-secret'
-            };
-        }
-    }
-    return null;
-}
-
-// Gera os headers de autenticação/assinatura do webhook.
-// mode 'simple': envia o secret literal (padrão Evolution API).
-// mode 'hmac':   envia HMAC-SHA256 do corpo (hex) + o corpo assinado.
-function buildWebhookHeaders(secretInfo, body) {
-    if (!secretInfo || !secretInfo.secret) return {};
-    const header = (secretInfo.header || 'x-webhook-secret').toLowerCase();
-    if (secretInfo.mode === 'hmac') {
-        const signature = crypto.createHmac('sha256', secretInfo.secret).update(body).digest('hex');
-        return { [header]: signature };
-    }
-    return { [header]: secretInfo.secret };
-}
-
-// Função auxiliar para disparar os Webhooks com timeout e retry automático
-async function sendWebhook(sessionId, event, data) {
-    const url = getWebhook(sessionId);
-    if (!url) return;
-
-    const secretInfo = getWebhookSecret(sessionId);
-    const payload = JSON.stringify({ sessionId, event, data });
-    const headers = { 'Content-Type': 'application/json', ...buildWebhookHeaders(secretInfo, payload) };
-
-    const retryDelays = [1500, 3000];
-    const maxAttempts = retryDelays.length + 1;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-            await axios.post(url, payload, { timeout: 10000, headers });
-            console.log(`[${sessionId}] Webhook disparado com sucesso (${event}) para ${url}`);
-            return;
-        } catch (e) {
-            const status = e.response?.status;
-            const isRetryable = !e.response || status >= 500;
-            if (attempt < maxAttempts && isRetryable) {
-                const delayMs = retryDelays[attempt - 1];
-                console.warn(`[${sessionId}] Falha ao enviar webhook (${event}) tentativa ${attempt}/${maxAttempts} para ${url}: ${e.message}. Tentando novamente em ${delayMs}ms...`);
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
-            } else {
-                console.error(`[${sessionId}] Falha ao enviar webhook para ${url}:`, e.message);
-                return;
-            }
-        }
-    }
-}
-
-// Função para carregar labels persistidos do disco
-function getPersistedLabels(sessionId) {
-    const file = path.join(BASE_DIR, `labels_${sessionId}.json`);
-    if (!fs.existsSync(file)) return {};
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; }
-}
-
-function savePersistedLabels(sessionId, labels) {
-    const file = path.join(BASE_DIR, `labels_${sessionId}.json`);
-    fs.writeFileSync(file, JSON.stringify(labels, null, 2));
-}
-
 function pushMessageWithLimit(store, msg) {
     const jid = msg?.key?.remoteJid;
     if (!jid || isIgnoredJid(jid)) return false;
@@ -398,13 +154,6 @@ function pushMessageWithLimit(store, msg) {
         list.splice(0, list.length - MAX_MESSAGES_PER_CHAT);
     }
     return true;
-}
-
-function normalizeUserJid(jid) {
-    if (!jid || typeof jid !== 'string') return null;
-    const [user, server] = jid.split('@');
-    if (!user || !server) return null;
-    return `${user.split(':')[0]}@${server}`;
 }
 
 function indexLidPair(candidates) {
@@ -1299,41 +1048,6 @@ function getAllSessions() {
     return list;
 }
 
-function unwrapBaileysMessageContent(message) {
-    let current = message;
-    for (let i = 0; i < 4 && current; i++) {
-        if (current.ephemeralMessage?.message) {
-            current = current.ephemeralMessage.message;
-        } else if (current.viewOnceMessage?.message) {
-            current = current.viewOnceMessage.message;
-        } else if (current.viewOnceMessageV2?.message) {
-            current = current.viewOnceMessageV2.message;
-        } else if (current.viewOnceMessageV2Extension?.message) {
-            current = current.viewOnceMessageV2Extension.message;
-        } else if (current.documentWithCaptionMessage?.message) {
-            current = current.documentWithCaptionMessage.message;
-        } else {
-            break;
-        }
-    }
-    return current || {};
-}
-
-function getPhoneVariants(phoneOrJid) {
-    if (!phoneOrJid) return [];
-    const raw = String(phoneOrJid);
-    const clean = raw.replace(/@.*/g, '').replace(/\D/g, '');
-    if (!clean) return [raw];
-    const variants = new Set([clean]);
-    if (clean.startsWith('55') && (clean.length === 12 || clean.length === 13)) {
-        const ddd = clean.slice(2, 4);
-        const suffix = clean.slice(-8);
-        variants.add(`55${ddd}9${suffix}`);
-        variants.add(`55${ddd}${suffix}`);
-    }
-    return Array.from(variants);
-}
-
 function findChatMessagesByPhone(sessionId, phoneOrJid) {
     const store = getStore(sessionId);
     if (!store || !store.messages) return [];
@@ -1724,17 +1438,6 @@ async function resolveParticipantIdentity(sessionId, p) {
         isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
         isSuperAdmin: participant.admin === 'superadmin'
     };
-}
-
-function normalizeChatTargetJid(jid) {
-    if (!jid || typeof jid !== 'string') return null;
-    const trimmed = jid.trim();
-    if (!trimmed) return null;
-    if (trimmed.includes('@')) return trimmed;
-    if (trimmed.includes('-')) return `${trimmed}@g.us`;
-    const clean = trimmed.replace(/\D/g, '');
-    if (!clean) return null;
-    return `${clean}@s.whatsapp.net`;
 }
 
 /**
