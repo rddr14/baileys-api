@@ -8,7 +8,12 @@ Atualizar sempre que mover ou criar módulos.
 | Arquivo | Linhas | Responsabilidade |
 |---|---:|---|
 | `src/server.js` | 69 | Bootstrap Express, middlewares, montagem de routers, auto-conexão de sessões. |
-| `src/whatsapp.js` | 841 | Fachada do núcleo Baileys: conexão/socket, sessões, status/stories e reexportação dos módulos de `src/whatsapp/*`. **Acima do limite.** |
+| `src/whatsapp.js` | 32 | Fachada fina: apenas importa e reexporta os módulos de `src/whatsapp/*` (incluindo `globalDirectory`). |
+| `src/whatsapp/connection.js` | 248 | Conexão/socket: `connectToWhatsApp`, cache de versão WA, `installStatusStanzaAck`, getters (`getSocket`, `getStatus`, `getQrCode`, `getStore`, `getSavedSessionIds`, `getAllSessions`). |
+| `src/whatsapp/connectionHandler.js` | 125 | Handler de `connection.update` (QR, close/open, reconexão com backoff) e helpers (`getDisconnectReasonName`, `computeReconnectDelayMs`). |
+| `src/whatsapp/lifecycle.js` | 77 | Ciclo de vida: `logout`, `resetSession`, `gracefulShutdown` e listeners únicos de `SIGINT`/`SIGTERM`. |
+| `src/whatsapp/statusOperations.js` | 317 | Status/stories: `sendTextStatus`, `sendMediaStatus`, `deleteStatus`, `listStatuses`, `readStatus`, `reactStatus`, `findMessageById` e `resolveStatusJidList`. |
+| `src/whatsapp/profileStatus.js` | 84 | Perfil/privacidade de status: `updateProfileStatus`, `fetchProfileStatus`, `getStatusPrivacy`, `updateStatusPrivacy`. |
 | `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
 | `src/whatsapp/deliveryAck.js` | 44 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
 | `src/whatsapp/persistence.js` | 175 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels. |
@@ -50,7 +55,16 @@ graph TD
   evo --> evochat[chat]
   evo --> evogroup[group]
 
-  wa --> waconn[connection & socket]
+  wa --> facadefile[src/whatsapp.js: facade]
+  facadefile --> waconn[connection]
+  facadefile --> walife[lifecycle]
+  facadefile --> wastatops[statusOperations]
+  facadefile --> waprofile[profileStatus]
+  waconn --> waconnhandler[connectionHandler]
+  waconnhandler --> waconn
+  wastatops --> waconn
+  waprofile --> waconn
+  waprofile --> wastatops
   wa --> wastore[store & persistence]
   wa --> wawebhook[webhooks]
   wa --> wacontact[contacts & directory]
@@ -85,6 +99,13 @@ graph TD
   `state`, `webhooks` e `identities`; `statuses` depende de `state`; `store` depende de
   `state`, `deliveryAck`, `persistence`, `webhooks`, `contacts` e `statuses`. Nenhum módulo de
   `src/whatsapp/*` importa a fachada `src/whatsapp.js` (sem ciclos).
+- `connection` depende de `state`, `persistence`, `store` e `connectionHandler`; `connectionHandler`
+  depende de `state`, `persistence` e `webhooks` e usa `require` tardio (dentro de callbacks) de
+  `connection`/`lifecycle`, evitando ciclo de carregamento. `lifecycle` depende de `state` e
+  `sqliteAuthState`. `statusOperations` depende de `state`, `connection` e `statuses`; `profileStatus`
+  depende de `connection` e `statusOperations`. Nenhum desses importa a fachada.
+- Os listeners `SIGINT`/`SIGTERM` são registrados uma única vez em `lifecycle` (via `process.once`),
+  independentemente de quantos módulos exigirem a fachada.
 
 ## Contrato
 
