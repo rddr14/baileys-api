@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { formatJid } = require('../http/jid');
-const { whatsapp, requireConnection, resolveJid } = require('./shared');
+const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 const { handleFindContacts } = require('./findContactsHelper');
 
 // ==========================================
@@ -9,7 +9,7 @@ const { handleFindContacts } = require('./findContactsHelper');
 // ==========================================
 
 // POST /chat/whatsappNumbers/:instance
-router.post('/chat/whatsappNumbers/:instance', requireConnection, async (req, res) => {
+router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { numbers } = req.body;
@@ -101,7 +101,7 @@ router.post('/chat/whatsappNumbers/:instance', requireConnection, async (req, re
 });
 
 // POST /chat/sendPresence/:instance
-router.post('/chat/sendPresence/:instance', requireConnection, async (req, res) => {
+router.post('/chat/sendPresence/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, presence, delay } = req.body;
@@ -123,7 +123,7 @@ router.post('/chat/sendPresence/:instance', requireConnection, async (req, res) 
 });
 
 // POST /chat/markMessageAsRead/:instance
-router.post('/chat/markMessageAsRead/:instance', requireConnection, async (req, res) => {
+router.post('/chat/markMessageAsRead/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { readMessages } = req.body;
@@ -144,7 +144,7 @@ router.post('/chat/markMessageAsRead/:instance', requireConnection, async (req, 
 });
 
 // POST /chat/markChatUnread/:instance
-router.post('/chat/markChatUnread/:instance', requireConnection, async (req, res) => {
+router.post('/chat/markChatUnread/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { chat } = req.body;
@@ -159,7 +159,7 @@ router.post('/chat/markChatUnread/:instance', requireConnection, async (req, res
 });
 
 // POST /chat/findChats/:instance
-router.post('/chat/findChats/:instance', requireConnection, (req, res) => {
+router.post('/chat/findChats/:instance', validateInstanceParam, requireConnection, (req, res) => {
     try {
         const { instance } = req.params;
         const store = whatsapp.getStore(instance);
@@ -199,11 +199,11 @@ router.post('/chat/findChats/:instance', requireConnection, (req, res) => {
 });
 
 // POST & GET /chat/findContacts/:instance
-router.post('/chat/findContacts/:instance', requireConnection, handleFindContacts);
-router.get('/chat/findContacts/:instance', requireConnection, handleFindContacts);
+router.post('/chat/findContacts/:instance', validateInstanceParam, requireConnection, handleFindContacts);
+router.get('/chat/findContacts/:instance', validateInstanceParam, requireConnection, handleFindContacts);
 
 // POST /chat/updateContact/:instance (Atualiza ou define o nome de um contato localmente)
-router.post('/chat/updateContact/:instance', requireConnection, (req, res) => {
+router.post('/chat/updateContact/:instance', validateInstanceParam, requireConnection, (req, res) => {
     try {
         const { instance } = req.params;
         const { number, name, pushName } = req.body;
@@ -218,7 +218,7 @@ router.post('/chat/updateContact/:instance', requireConnection, (req, res) => {
 });
 
 // POST /chat/syncContacts/:instance (Força ressincronização de contatos com o WhatsApp)
-router.post('/chat/syncContacts/:instance', requireConnection, async (req, res) => {
+router.post('/chat/syncContacts/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const result = await whatsapp.resyncSessionContacts(instance);
@@ -229,7 +229,7 @@ router.post('/chat/syncContacts/:instance', requireConnection, async (req, res) 
 });
 
 // POST /chat/fetchHistoryOnDemand/:instance (Solicita histórico sob demanda para um chat/grupo)
-router.post('/chat/fetchHistoryOnDemand/:instance', requireConnection, async (req, res) => {
+router.post('/chat/fetchHistoryOnDemand/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { jid, remoteJid, count } = req.body || {};
@@ -245,7 +245,7 @@ router.post('/chat/fetchHistoryOnDemand/:instance', requireConnection, async (re
 });
 
 // POST /chat/saveContactOnDevice/:instance (Salva/edita contato na agenda do aparelho WhatsApp)
-router.post('/chat/saveContactOnDevice/:instance', requireConnection, async (req, res) => {
+router.post('/chat/saveContactOnDevice/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { phone, number, name } = req.body || {};
@@ -261,7 +261,7 @@ router.post('/chat/saveContactOnDevice/:instance', requireConnection, async (req
 });
 
 // POST /chat/findMessages/:instance (Histórico com paginação)
-router.post('/chat/findMessages/:instance', requireConnection, (req, res) => {
+router.post('/chat/findMessages/:instance', validateInstanceParam, requireConnection, (req, res) => {
     try {
         const { instance } = req.params;
         const { where, options } = req.body || {};
@@ -286,7 +286,7 @@ router.post('/chat/findMessages/:instance', requireConnection, (req, res) => {
 });
 
 // POST /chat/getBase64FromMediaMessage/:instance
-router.post('/chat/getBase64FromMediaMessage/:instance', requireConnection, async (req, res) => {
+router.post('/chat/getBase64FromMediaMessage/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { message } = req.body;
@@ -309,7 +309,7 @@ router.post('/chat/getBase64FromMediaMessage/:instance', requireConnection, asyn
 });
 
 // POST /chat/fetchProfilePictureUrl/:instance
-router.post('/chat/fetchProfilePictureUrl/:instance', requireConnection, async (req, res) => {
+router.post('/chat/fetchProfilePictureUrl/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number } = req.body;

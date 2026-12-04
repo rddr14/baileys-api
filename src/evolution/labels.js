@@ -1,13 +1,13 @@
 const express = require('express');
 const router = express.Router();
-const { whatsapp, requireConnection, resolveJid } = require('./shared');
+const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 
 // ==========================================
 // LABELS / ETIQUETAS (Evolution Compat)
 // ==========================================
 
 // GET /label/findLabels/:instance
-router.get('/label/findLabels/:instance', requireConnection, async (req, res) => {
+router.get('/label/findLabels/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const store = whatsapp.getStore(instance);
@@ -31,7 +31,7 @@ router.get('/label/findLabels/:instance', requireConnection, async (req, res) =>
 });
 
 // POST /label/handleLabel/:instance (action: add | remove)
-router.post('/label/handleLabel/:instance', requireConnection, async (req, res) => {
+router.post('/label/handleLabel/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, labelId, action = 'add' } = req.body;

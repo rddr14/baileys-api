@@ -1,13 +1,13 @@
 const express = require('express');
 const router = express.Router();
-const { whatsapp, requireConnection } = require('./shared');
+const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
 
 // ==========================================
 // GRUPOS (Evolution Compat)
 // ==========================================
 
 // GET /group/fetchAllGroups/:instance?getParticipants=false
-router.get('/group/fetchAllGroups/:instance', requireConnection, async (req, res) => {
+router.get('/group/fetchAllGroups/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const sock = whatsapp.getSocket(instance);
@@ -57,7 +57,7 @@ router.get('/group/fetchAllGroups/:instance', requireConnection, async (req, res
 });
 
 // GET /group/participants/:instance?groupJid=...
-router.get('/group/participants/:instance', requireConnection, async (req, res) => {
+router.get('/group/participants/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         let groupJid = req.query.groupJid;
@@ -83,7 +83,7 @@ router.get('/group/participants/:instance', requireConnection, async (req, res) 
 });
 
 // POST /group/updateParticipant/:instance (action: add, remove, promote, demote)
-router.post('/group/updateParticipant/:instance', requireConnection, async (req, res) => {
+router.post('/group/updateParticipant/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         let { groupJid, action = 'add', participants } = req.body;

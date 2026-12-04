@@ -1,13 +1,34 @@
 node_modules/
-npm-debug.log
-.env
-auth_info_baileys_*
-baileys_store.json
-labels_*.json
-webhooks.json
-uploads/*
-!uploads/.gitkeep
+npm-debug.log*
+*.log
+
+# Controle de versão / ambiente local
 .git/
 .gitignore
-README.md
+.env
+.env.*
+!.env.example
+*.bak
+*.bak*
+*.orig
+*.rej
 
+# Credenciais e estado de sessões Baileys (SQLite)
+*.db
+*.db*
+*.db-shm
+*.db-wal
+auth_info_baileys_*
+sessions/
+baileys_store.json
+
+# Dados de runtime gravados no diretório raiz
+session_settings.json
+webhooks.json
+global_directory.db
+labels_*.json
+uploads/
+
+# Artefatos de build/teste
+coverage/
+.DS_Store

@@ -6,6 +6,8 @@ const routes = require('./routes');
 const evolutionRoutes = require('./evolutionRoutes');
 const whatsapp = require('./whatsapp');
 const { apiKeyAuth, getApiKeys } = require('./apiKeyAuth');
+const { registerValueRoutes } = require('./routes/valueRoutes');
+const { registerEvolutionValueRoutes } = require('./evolution/valueRoutes');
 const fs = require('fs');
 
 const app = express();
@@ -37,6 +39,11 @@ app.get('/docs', (req, res) => {
 // Autenticação por API key (só aplica se houver chave cadastrada).
 // /health e /docs são declarados antes deste middleware, portanto ficam abertos.
 const requireApiKey = apiKeyAuth();
+
+// Rotas com `:sessionId`/`:instance` na raiz (fora do prefixo /api) registradas
+// com a mesma validação de identificador dos routers (respostas 400 idênticas).
+registerValueRoutes(app);
+registerEvolutionValueRoutes(app);
 
 app.use('/api', requireApiKey, routes);
 

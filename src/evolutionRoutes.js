@@ -8,8 +8,11 @@ const chats = require('./evolution/chats');
 const groups = require('./evolution/groups');
 const labels = require('./evolution/labels');
 const statuses = require('./evolution/statuses');
+const { createUrlGuardSessionId } = require('./http/sessionUrlGuard');
 
 // Ordem de montagem preserva exatamente a ordem histórica das rotas registradas.
+// Guard de identificador (P0-1) roda antes de qualquer roteamento dos sub-routers.
+router.use(createUrlGuardSessionId({ entityLabel: 'Instância' }));
 router.use(instances);
 router.use(webhooks);
 router.use(messages.router);

@@ -11,8 +11,11 @@ const groups = require('./routes/groups');
 const labels = require('./routes/labels');
 const catalog = require('./routes/catalog');
 const statuses = require('./routes/statuses');
+const { createUrlGuardSessionId } = require('./http/sessionUrlGuard');
 
 // Ordem de montagem preserva exatamente a ordem histórica das rotas registradas.
+// Guard de identificador (P0-1) roda antes de qualquer roteamento dos sub-routers.
+router.use(createUrlGuardSessionId({ entityLabel: 'Sessão' }));
 router.use(sse);
 router.use(directory);
 router.use(sessions.router);

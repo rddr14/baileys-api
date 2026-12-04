@@ -165,6 +165,60 @@ graph TD
 - Os listeners `SIGINT`/`SIGTERM` são registrados uma única vez em `lifecycle` (via `process.once`),
   independentemente de quantos módulos exigirem a fachada.
 
+## Segurança P0-1 (identificadores e secrets)
+
+- `src/utils/sessionId.js` é a base sem dependências internas: valida `sessionId`/`instance`/
+  `instanceName` com `^[a-zA-Z0-9_-]{1,64}$` e oferece `resolveInsideBase` para contenção de
+  caminhos. Dependem dele: `src/sqliteAuthState.js`, `src/whatsapp/persistence.js`,
+  `src/whatsapp/connection.js`, `src/http/middlewares.js` e `src/http/sessionUrlGuard.js`
+  (sem ciclos; `utils/*` não importa nada de `whatsapp`/`routes`/`evolution`).
+- Defesa em três camadas: guard de URL no agregador (`createUrlGuardSessionId`, via
+  `router.use` em `src/routes.js`/`src/evolutionRoutes.js`), validação no handler
+  (`validateSessionParam`/`validateInstanceParam`, `createRequireConnection`) e validação
+  no domínio (`assertValidSessionId`, SQLite, labels). Identificador inválido → HTTP 400 com
+  `{ error }` sem stacktrace e sem tocar no filesystem.
+- Express 5 não decodifica `req.url` em middlewares de `app.use`; por isso o guard usa
+  `req.originalUrl`/`req.baseUrl`. Formas normalizadas pelo roteador (`/../x`, `/./x`) caem
+  em 404 antes de qualquer handler — nunca executam código de domínio.
+- `src/routes/valueRoutes.js` e `src/evolution/valueRoutes.js` são montados apenas em
+  `src/server.js` (raiz, fora de `/api`) para aplicar a mesma validação; não são exportados
+  por `src/routes`/`src/evolutionRoutes`, portanto o snapshot de contrato não muda.
+- `GET /api/sessions` (`getAllSessions`) retorna apenas `webhookUrl` + `hasSecret: boolean`;
+  o `secret` continua salvo e usado para assinar webhooks (`getWebhookSecret`), mas nunca é
+  serializado em listagens.
+
+## Segurança P0-2 (SSRF, limites de payload/upload e cleanup de disco)
+
+- **Anti-SSRF** (`src/utils/ssrf.js`): apenas `http:`/`https:`; DNS resolvido com
+  `dns.promises.lookup(host, { all: true })` e **todos** os IPs validados (IPv4, IPv6,
+  IPv4-mapped `::ffff:x.y.z.w` e IPv4-compat embutido).
+  - Metadata de cloud bloqueada **sempre** (qualquer modo): `169.254.0.0/16` (inclui
+    `169.254.169.254`), `0.0.0.0/8`, `fe80::/10`, `fd00:ec2::254` e
+    `metadata.google.internal`.
+  - Modo mídia (`assertSafeExternalUrl`/`downloadSafeBuffer`): bloqueia também loopback
+    (`127.0.0.0/8`, `::1`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), CGNAT
+    (`100.64/10`), ULA (`fc00::/7`) e multicast/reservado. Redirects são seguidos
+    manualmente (`maxRedirects: 0`) até 3 saltos, revalidando URL+DNS de cada destino;
+    timeout `MEDIA_DOWNLOAD_TIMEOUT_MS` (20s) e `maxContentLength`/`maxBodyLength`
+    `MEDIA_DOWNLOAD_MAX_BYTES` (50MB).
+  - Modo webhook (`assertSafeWebhookUrl`): metadata continua bloqueada mesmo em allowlist;
+    loopback/privados permitidos quando o hostname/IP está em `WEBHOOK_ALLOWED_HOSTS`
+    (CSV, case-insensitive). `sendWebhook` revalida cada destino e usa `maxRedirects: 0`
+    (até 3 saltos) com timeout de 10s; URL bloqueada não é reenviada (sem retry).
+  - Downloads por URL externa usam o helper em `src/routes/statuses.js` e
+    `src/evolution/messages.js`/`statuses.js`. Cadastro de webhook valida antes de salvar
+    em `POST /:sessionId/webhook` e `POST /webhook/set/:instance` (400 se proibida).
+- **Limites**: multer em `src/http/uploads.js` (`limits { fileSize: UPLOAD_MAX_BYTES,
+  files: 1 }`); `express.json`/`urlencoded` usam `JSON_BODY_LIMIT` (padrão `25mb`, compatível
+  com base64 da Evolution API). `uploadErrorHandler` converte `LIMIT_FILE_SIZE` em HTTP 413 JSON.
+- **Ordem**: todas as rotas com upload usam `validateSessionParam, requireConnection,
+  uploadSingle('file')` — sessão inexistente/desconectada responde 404/503 sem gravar arquivo.
+- **Cleanup**: handlers de upload removem `req.file?.path` em `finally`
+  (`cleanupRequestUploads`, ignora `ENOENT`); `uploadSingle` mantém rede de segurança em
+  `res.on('finish'/'close')`. GC de órfãos (`startUploadsGc`) roda no boot e periodicamente
+  (`setInterval(...).unref()`), removendo arquivos de `UPLOADS_DIR` mais antigos que
+  `UPLOAD_ORPHAN_TTL_MS` (1h); desativado quando `NODE_ENV=test`.
+
 ## Contrato
 
 - Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.

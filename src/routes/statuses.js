@@ -3,8 +3,9 @@ const router = express.Router();
 const fs = require('fs');
 const axios = require('axios');
 const whatsapp = require('../whatsapp');
-const { createRequireConnection, upload } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam, upload } = require('../http/middlewares');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -77,7 +78,7 @@ async function resolveMediaBufferFromRequest(req) {
     }
 }
 
-router.post('/:sessionId/status/text', requireConnection, async (req, res) => {
+router.post('/:sessionId/status/text', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { text, content, message, backgroundColor, font, statusJidList, allContacts } = req.body || {};
         const finalText = text ?? content ?? message;
@@ -99,7 +100,7 @@ router.post('/:sessionId/status/text', requireConnection, async (req, res) => {
     }
 });
 
-router.post('/:sessionId/status/media', upload.single('file'), requireConnection, async (req, res) => {
+router.post('/:sessionId/status/media', validateSessionParam, requireConnection, upload.single('file'), async (req, res) => {
     try {
         const { type, caption, backgroundColor, statusJidList, allContacts } = req.body || {};
         const { buffer, mimetype } = await resolveMediaBufferFromRequest(req);
@@ -134,7 +135,7 @@ router.post('/:sessionId/status/media', upload.single('file'), requireConnection
     }
 });
 
-router.post('/:sessionId/status/send', upload.single('file'), requireConnection, async (req, res) => {
+router.post('/:sessionId/status/send', validateSessionParam, requireConnection, upload.single('file'), async (req, res) => {
     try {
         const { type = 'text', text, content, message, caption, backgroundColor, font, statusJidList, allContacts } = req.body || {};
         const cleanType = String(type || 'text').toLowerCase();
@@ -178,7 +179,7 @@ router.post('/:sessionId/status/send', upload.single('file'), requireConnection,
     }
 });
 
-router.post('/:sessionId/status/delete', requireConnection, async (req, res) => {
+router.post('/:sessionId/status/delete', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { messageId, statusJidList, allContacts } = req.body || {};
         if (!messageId) {
@@ -196,7 +197,7 @@ router.post('/:sessionId/status/delete', requireConnection, async (req, res) => 
     }
 });
 
-router.delete('/:sessionId/status/:messageId', requireConnection, async (req, res) => {
+router.delete('/:sessionId/status/:messageId', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { statusJidList, allContacts } = req.body || {};
         const result = await whatsapp.deleteStatus(req.params.sessionId, {
@@ -211,7 +212,7 @@ router.delete('/:sessionId/status/:messageId', requireConnection, async (req, re
     }
 });
 
-router.get('/:sessionId/status/list', requireConnection, (req, res) => {
+router.get('/:sessionId/status/list', validateSessionParam, requireConnection, (req, res) => {
     try {
         const { participant, fromMe, limit } = req.query || {};
         const result = whatsapp.listStatuses(req.params.sessionId, { participant, fromMe, limit });
@@ -221,7 +222,7 @@ router.get('/:sessionId/status/list', requireConnection, (req, res) => {
     }
 });
 
-router.post('/:sessionId/status/read', requireConnection, async (req, res) => {
+router.post('/:sessionId/status/read', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { messageId, participant, keys } = req.body || {};
         const result = await whatsapp.readStatus(req.params.sessionId, { messageId, participant, keys });
@@ -232,7 +233,7 @@ router.post('/:sessionId/status/read', requireConnection, async (req, res) => {
     }
 });
 
-router.post('/:sessionId/status/react', requireConnection, async (req, res) => {
+router.post('/:sessionId/status/react', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { messageId, participant, emoji } = req.body || {};
         if (!messageId || !participant || !emoji) {
@@ -245,7 +246,7 @@ router.post('/:sessionId/status/react', requireConnection, async (req, res) => {
     }
 });
 
-router.get('/:sessionId/status/privacy', requireConnection, async (req, res) => {
+router.get('/:sessionId/status/privacy', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const result = await whatsapp.getStatusPrivacy(req.params.sessionId);
         res.json(result);
@@ -267,8 +268,8 @@ async function handleUpdateStatusPrivacy(req, res) {
         res.status(statusCode).json({ error: error.message || 'Falha ao atualizar privacidade de status.' });
     }
 }
-router.put('/:sessionId/status/privacy', requireConnection, handleUpdateStatusPrivacy);
-router.post('/:sessionId/status/privacy', requireConnection, handleUpdateStatusPrivacy);
+router.put('/:sessionId/status/privacy', validateSessionParam, requireConnection, handleUpdateStatusPrivacy);
+router.post('/:sessionId/status/privacy', validateSessionParam, requireConnection, handleUpdateStatusPrivacy);
 
 async function handleUpdateProfileStatus(req, res) {
     try {
@@ -282,10 +283,10 @@ async function handleUpdateProfileStatus(req, res) {
         res.status(500).json({ error: error.message || 'Falha ao atualizar recado/status do perfil.' });
     }
 }
-router.post('/:sessionId/profile/status', requireConnection, handleUpdateProfileStatus);
-router.put('/:sessionId/profile/status', requireConnection, handleUpdateProfileStatus);
+router.post('/:sessionId/profile/status', validateSessionParam, requireConnection, handleUpdateProfileStatus);
+router.put('/:sessionId/profile/status', validateSessionParam, requireConnection, handleUpdateProfileStatus);
 
-router.get('/:sessionId/profile/status', requireConnection, async (req, res) => {
+router.get('/:sessionId/profile/status', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { phone, number } = req.query || {};
         const result = await whatsapp.fetchProfileStatus(req.params.sessionId, phone || number || null);
@@ -295,7 +296,7 @@ router.get('/:sessionId/profile/status', requireConnection, async (req, res) => 
     }
 });
 
-router.get('/:sessionId/profile/status/:phone', requireConnection, async (req, res) => {
+router.get('/:sessionId/profile/status/:phone', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const result = await whatsapp.fetchProfileStatus(req.params.sessionId, req.params.phone);
         res.json(result);
@@ -304,7 +305,7 @@ router.get('/:sessionId/profile/status/:phone', requireConnection, async (req, r
     }
 });
 
-router.post('/:sessionId/profile/status/fetch', requireConnection, async (req, res) => {
+router.post('/:sessionId/profile/status/fetch', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { phone, number, numbers } = req.body || {};
         const target = numbers ?? phone ?? number ?? null;

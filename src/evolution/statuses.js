@@ -1,14 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const axios = require('axios');
-const { whatsapp, requireConnection } = require('./shared');
+const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
 
 // ==========================================
 // STATUS / STORIES & PROFILE STATUS (Evolution Compat)
 // ==========================================
 
 // POST /message/sendStatus/:instance
-router.post('/message/sendStatus/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendStatus/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const {
@@ -76,7 +76,7 @@ router.post('/message/sendStatus/:instance', requireConnection, async (req, res)
 });
 
 // POST /chat/updateProfileStatus/:instance
-router.post('/chat/updateProfileStatus/:instance', requireConnection, async (req, res) => {
+router.post('/chat/updateProfileStatus/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { status } = req.body || {};
@@ -91,7 +91,7 @@ router.post('/chat/updateProfileStatus/:instance', requireConnection, async (req
 });
 
 // POST /chat/fetchProfileStatus/:instance
-router.post('/chat/fetchProfileStatus/:instance', requireConnection, async (req, res) => {
+router.post('/chat/fetchProfileStatus/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number } = req.body || {};

@@ -5,6 +5,7 @@ const {
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const { useSQLiteAuthState, listSavedSessionIds } = require('../sqliteAuthState');
+const { assertValidSessionId } = require('../utils/sessionId');
 
 const {
     BASE_DIR,
@@ -15,7 +16,9 @@ const {
 } = require('./state');
 const {
     getWebhooks,
-    getButtonSettings
+    getButtonSettings,
+    getWebhook,
+    getWebhookSecret
 } = require('./persistence');
 const { createStore } = require('./store');
 const { createConnectionUpdateHandler } = require('./connectionHandler');
@@ -78,6 +81,8 @@ function installStatusStanzaAck(sock, sessionId) {
 // Inicializa a conexão de uma sessão
 async function connectToWhatsApp(sessionId, options = {}) {
     if (!sessionId) throw new Error('Session ID é obrigatório');
+    // P0-1: rejeita identificadores inseguros antes de tocar em disco/socket.
+    assertValidSessionId(sessionId);
 
     const isReconnect = Boolean(options?.isReconnect);
     const existing = sessions[sessionId];
@@ -226,7 +231,9 @@ function getAllSessions() {
             name: me?.name || null,
             phone: me?.id ? me.id.split(':')[0].split('@')[0] : null,
             platform: creds?.platform || null,
-            webhookUrl: webhooks[id] || null,
+            // P0-1: nunca serializa o secret do webhook; expõe apenas a URL e o booleano.
+            webhookUrl: getWebhook(id),
+            hasSecret: Boolean(getWebhookSecret(id)?.secret),
             buttonMode: btnSettings.mode,
             reconnectAttempts: sess?.reconnectAttempts || 0,
             lastDisconnectReason: sess?.lastDisconnectReason || null
