@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "test:contract": "node --test tests/contract.test.js",
+    "test:snapshot": "UPDATE_SNAPSHOT=1 node --test tests/contract.test.js"
   },
   "keywords": [
     "whatsapp",
