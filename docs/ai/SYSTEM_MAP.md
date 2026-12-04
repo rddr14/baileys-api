@@ -23,7 +23,17 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
 | `src/whatsapp/statuses.js` | 125 | Status/stories em memória (`pruneStatuses`, `recordStatusMessage`, `recordStatusReceipt`). |
 | `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
-| `src/routes.js` | 1660 | Rotas REST nativas `/api/*` (sessões, mensagens, chats, contatos, grupos, labels, catálogo, status). **Acima do limite.** |
+| `src/routes.js` | 31 | Agregador fino: importa e monta os sub-routers de `src/routes/*` preservando a ordem histórica exata das rotas. |
+| `src/routes/sse.js` | 62 | SSE de atendimento: `/atendimento-events/stream` e `/atendimento-events/emit` (`atendimentoSseClients`, `broadcastAtendimentoSse`). |
+| `src/routes/directory.js` | 43 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. |
+| `src/routes/sessions.js` | 140 | Sessões (`/sessions`, `start`, `status`, `qr`, `logout`, `session`, `webhook`, `online-status`) e segmento `buttonSettingsRouter` (`button-settings`). |
+| `src/routes/chats.js` | 324 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*`. |
+| `src/routes/messages.js` | 330 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (`presence`) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). |
+| `src/routes/messagesButtons.js` | 176 | Segmento de botões interativos (`messages/buttons`, `messages/copy`) com `handleSendButtons` e camada anti-bloqueio. |
+| `src/routes/groups.js` | 126 | Rotas de grupos (`groups*`). |
+| `src/routes/labels.js` | 154 | Rotas de etiquetas (`labels*`). |
+| `src/routes/catalog.js` | 105 | Catálogo/coleções/produtos (`catalog`, `collections`, `product-*`). |
+| `src/routes/statuses.js` | 318 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
 | `src/evolutionRoutes.js` | 1329 | Camada de compatibilidade Evolution API v2. **Acima do limite.** |
 | `src/http/middlewares.js` | 39 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })` e instância `upload` do multer. |
 | `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
@@ -104,6 +114,14 @@ graph TD
   `@whiskeysockets/baileys`). Acesso a sessão/store é injetado pelas camadas que
   consomem os helpers: `createRequireConnection(..., { getSocket, getStatus })` e
   `resolveQuotedOption(getStore, ...)`.
+- `src/routes.js` é um agregador fino que monta os sub-routers de `src/routes/*`
+  na ordem exata do arquivo original. A ordem não é contígua por domínio
+  (`check-number`/`profile` antes de `messages`; `button-settings` no meio do bloco
+  de mensagens; `presence` intercalado), por isso o agregador monta segmentos
+  na posição histórica: `sse` → `directory` → `sessions.router` → `chats.router` →
+  `messages.textMediaRouter` → `sessions.buttonSettingsRouter` → `messagesButtons` →
+  `messages.presenceRouter` → `messages.restRouter` → `chats.listRouter` → `groups` →
+  `labels` → `catalog` → `statuses`. Alterar essa ordem muda o contrato HTTP.
 - `src/routes.js` e `src/evolutionRoutes.js` usam os helpers de `src/http/*`
   parametrizados para preservar diferenças (ex.: `resolveJid` strict vs fallback,
   `sessionId` vs `instance`, aliases de campos de botão).
