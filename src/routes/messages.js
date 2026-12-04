@@ -1,7 +1,8 @@
 const express = require('express');
 const fs = require('fs');
 const whatsapp = require('../whatsapp');
-const { createRequireConnection, createValidateSessionParam, upload } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
 const { resolveJid } = require('../http/jid');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
@@ -66,7 +67,7 @@ textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireC
     }
 });
 
-textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, requireConnection, upload.single('file'), async (req, res) => {
+textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, requireConnection, uploadSingle('file'), async (req, res) => {
     try {
         const { number, caption, type, quotedId, ptt, base64 } = req.body;
         const file = req.file;
@@ -99,7 +100,6 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
             buffer = fs.readFileSync(file.path);
             mimetype = file.mimetype;
             fileName = file.originalname;
-            fs.unlinkSync(file.path);
         }
         
         const messagePayload = {};
@@ -139,6 +139,9 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao enviar mídia.' });
+    } finally {
+        // Garante remoção do temporário mesmo em erro de validação/envio.
+        cleanupRequestUploads(req);
     }
 });
 

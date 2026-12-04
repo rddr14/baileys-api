@@ -1,9 +1,7 @@
 'use strict';
 
-const multer = require('multer');
 const { isValidSessionId } = require('../utils/sessionId');
-
-const upload = multer({ dest: 'uploads/' });
+const { upload } = require('./uploads');
 
 /**
  * Middleware que valida o formato de `req.params[paramName]` antes de qualquer

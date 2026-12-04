@@ -8,20 +8,28 @@ const whatsapp = require('./whatsapp');
 const { apiKeyAuth, getApiKeys } = require('./apiKeyAuth');
 const { registerValueRoutes } = require('./routes/valueRoutes');
 const { registerEvolutionValueRoutes } = require('./evolution/valueRoutes');
+const { uploadErrorHandler } = require('./http/uploads');
+const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
 const fs = require('fs');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Limite de corpo (JSON/form). Padrão 25mb: cobre base64 da Evolution API com teto seguro.
+const JSON_BODY_LIMIT = process.env.JSON_BODY_LIMIT || '25mb';
+
 // Garante que o diretório de uploads existe
-if (!fs.existsSync('uploads')) {
-    fs.mkdirSync('uploads');
+const UPLOADS_DIR = getUploadsDir();
+if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
 // Middlewares
 app.use(cors());
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
+app.use(express.json({ limit: JSON_BODY_LIMIT }));
+app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT, parameterLimit: 10000 }));
+// Erros do multer (LIMIT_FILE_SIZE → 413 JSON); demais erros seguem o fluxo padrão.
+app.use(uploadErrorHandler);
 
 // Roteamento
 app.use(express.static(path.join(__dirname, '../public')));
@@ -63,6 +71,11 @@ for (const sessionId of savedSessionIds) {
 
 if (savedSessionIds.length === 0) {
     console.log('Nenhuma sessão salva encontrada. Chame a rota /api/:sessionId/start para começar.');
+}
+
+// GC de uploads órfãos (nunca em NODE_ENV=test). `setInterval(...).unref()` interno.
+if (process.env.NODE_ENV !== 'test') {
+    startUploadsGc({ dir: UPLOADS_DIR });
 }
 
 app.listen(PORT, () => {

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { whatsapp } = require('./shared');
+const { whatsapp, validateInstanceParam } = require('./shared');
 
 // ==========================================
 // 2. WEBHOOK CONFIG (Evolution Compat)
@@ -29,7 +29,7 @@ router.get('/webhook/find/:instance', (req, res) => {
 });
 
 // POST /webhook/set/:instance
-router.post('/webhook/set/:instance', (req, res) => {
+router.post('/webhook/set/:instance', validateInstanceParam, async (req, res) => {
     const { instance } = req.params;
     const body = req.body || {};
     const webhookData = body.webhook || body;
@@ -39,6 +39,14 @@ router.post('/webhook/set/:instance', (req, res) => {
     const secretEnabled = webhookData.secretEnabled !== undefined
         ? Boolean(webhookData.secretEnabled)
         : (webhookData.secret_enabled !== undefined ? Boolean(webhookData.secret_enabled) : Boolean(secret));
+
+    if (enabled && url) {
+        try {
+            await assertSafeWebhookUrl(url); // anti-SSRF (metadata sempre; privados só via allowlist)
+        } catch (error) {
+            return res.status(400).json({ status: 'ERROR', message: error.message || 'URL de webhook não permitida.' });
+        }
+    }
 
     if (!enabled || !url) {
         whatsapp.deleteWebhook(instance);

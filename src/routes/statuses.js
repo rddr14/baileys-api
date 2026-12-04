@@ -1,9 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const fs = require('fs');
-const axios = require('axios');
 const whatsapp = require('../whatsapp');
-const { createRequireConnection, createValidateSessionParam, upload } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
+const { downloadSafeBuffer } = require('../utils/ssrf');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -40,42 +41,37 @@ async function resolveMediaBufferFromRequest(req) {
     const file = req.file;
     const { url, base64, mimetype: bodyMimetype } = req.body || {};
 
-    try {
-        if (file) {
-            return {
-                buffer: fs.readFileSync(file.path),
-                mimetype: bodyMimetype || file.mimetype || null
-            };
-        }
-        if (url && (String(url).startsWith('http://') || String(url).startsWith('https://'))) {
-            const resp = await axios.get(String(url), { responseType: 'arraybuffer', timeout: 45000 });
-            return {
-                buffer: Buffer.from(resp.data),
-                mimetype: bodyMimetype || resp.headers?.['content-type'] || null
-            };
-        }
-        if (base64) {
-            const raw = String(base64);
-            let inferredMime = null;
-            let clean = raw;
-            if (raw.includes(';base64,')) {
-                const [header, data] = raw.split(';base64,');
-                clean = data;
-                if (header.startsWith('data:')) {
-                    inferredMime = header.slice(5) || null;
-                }
-            }
-            return {
-                buffer: Buffer.from(clean, 'base64'),
-                mimetype: bodyMimetype || inferredMime || null
-            };
-        }
-        return { buffer: null, mimetype: bodyMimetype || null };
-    } finally {
-        if (file?.path && fs.existsSync(file.path)) {
-            try { fs.unlinkSync(file.path); } catch (_) {}
-        }
+    if (file) {
+        return {
+            buffer: fs.readFileSync(file.path),
+            mimetype: bodyMimetype || file.mimetype || null
+        };
     }
+    if (url && (String(url).startsWith('http://') || String(url).startsWith('https://'))) {
+        // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+        const { buffer, contentType } = await downloadSafeBuffer(String(url));
+        return {
+            buffer,
+            mimetype: bodyMimetype || contentType || null
+        };
+    }
+    if (base64) {
+        const raw = String(base64);
+        let inferredMime = null;
+        let clean = raw;
+        if (raw.includes(';base64,')) {
+            const [header, data] = raw.split(';base64,');
+            clean = data;
+            if (header.startsWith('data:')) {
+                inferredMime = header.slice(5) || null;
+            }
+        }
+        return {
+            buffer: Buffer.from(clean, 'base64'),
+            mimetype: bodyMimetype || inferredMime || null
+        };
+    }
+    return { buffer: null, mimetype: bodyMimetype || null };
 }
 
 router.post('/:sessionId/status/text', validateSessionParam, requireConnection, async (req, res) => {
@@ -100,7 +96,7 @@ router.post('/:sessionId/status/text', validateSessionParam, requireConnection, 
     }
 });
 
-router.post('/:sessionId/status/media', validateSessionParam, requireConnection, upload.single('file'), async (req, res) => {
+router.post('/:sessionId/status/media', validateSessionParam, requireConnection, uploadSingle('file'), async (req, res) => {
     try {
         const { type, caption, backgroundColor, statusJidList, allContacts } = req.body || {};
         const { buffer, mimetype } = await resolveMediaBufferFromRequest(req);
@@ -132,10 +128,12 @@ router.post('/:sessionId/status/media', validateSessionParam, requireConnection,
     } catch (error) {
         console.error(`[${req.params.sessionId}] Erro ao publicar status de mídia:`, error);
         res.status(500).json({ error: error.message || 'Falha ao publicar status de mídia.' });
+    } finally {
+        cleanupRequestUploads(req);
     }
 });
 
-router.post('/:sessionId/status/send', validateSessionParam, requireConnection, upload.single('file'), async (req, res) => {
+router.post('/:sessionId/status/send', validateSessionParam, requireConnection, uploadSingle('file'), async (req, res) => {
     try {
         const { type = 'text', text, content, message, caption, backgroundColor, font, statusJidList, allContacts } = req.body || {};
         const cleanType = String(type || 'text').toLowerCase();
@@ -176,6 +174,8 @@ router.post('/:sessionId/status/send', validateSessionParam, requireConnection, 
     } catch (error) {
         console.error(`[${req.params.sessionId}] Erro ao publicar status:`, error);
         res.status(500).json({ error: error.message || 'Falha ao publicar status.' });
+    } finally {
+        cleanupRequestUploads(req);
     }
 });
 

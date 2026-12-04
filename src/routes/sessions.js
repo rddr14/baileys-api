@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { assertSafeWebhookUrl } = require('../utils/ssrf');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -79,9 +80,14 @@ router.get('/:sessionId/webhook', validateSessionParam, (req, res) => {
     });
 });
 
-router.post('/:sessionId/webhook', validateSessionParam, (req, res) => {
+router.post('/:sessionId/webhook', validateSessionParam, async (req, res) => {
     const { url, secret, signMode } = req.body;
     if (!url) return res.status(400).json({ error: 'A URL do webhook é obrigatória' });
+    try {
+        await assertSafeWebhookUrl(url); // anti-SSRF (metadata sempre; privados só via allowlist)
+    } catch (error) {
+        return res.status(400).json({ error: error.message || 'URL de webhook não permitida.' });
+    }
     whatsapp.setWebhook(req.params.sessionId, url, secret, { signMode });
     res.json({ success: true, message: 'Webhook configurado com sucesso' });
 });

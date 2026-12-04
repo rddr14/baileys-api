@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const axios = require('axios');
 const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
+const { downloadSafeBuffer } = require('../utils/ssrf');
 
 // ==========================================
 // STATUS / STORIES & PROFILE STATUS (Evolution Compat)
@@ -46,9 +46,10 @@ router.post('/message/sendStatus/:instance', validateInstanceParam, requireConne
         let buffer;
         let mimetype = null;
         if (String(mediaSource).startsWith('http://') || String(mediaSource).startsWith('https://')) {
-            const resp = await axios.get(String(mediaSource), { responseType: 'arraybuffer', timeout: 45000 });
-            buffer = Buffer.from(resp.data);
-            mimetype = resp.headers?.['content-type'] || null;
+            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+            const downloaded = await downloadSafeBuffer(String(mediaSource));
+            buffer = downloaded.buffer;
+            mimetype = downloaded.contentType || null;
         } else {
             const raw = String(mediaSource);
             let clean = raw;

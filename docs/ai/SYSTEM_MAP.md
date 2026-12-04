@@ -7,7 +7,7 @@ Atualizar sempre que mover ou criar módulos.
 
 | Arquivo | Linhas | Responsabilidade |
 |---|---:|---|
-| `src/server.js` | 69 | Bootstrap Express, middlewares, montagem de routers, auto-conexão de sessões. |
+| `src/server.js` | 89 | Bootstrap Express, middlewares (`JSON_BODY_LIMIT`, erro do multer), montagem de routers, GC de uploads e auto-conexão de sessões. |
 | `src/whatsapp.js` | 32 | Fachada fina: apenas importa e reexporta os módulos de `src/whatsapp/*` (incluindo `globalDirectory`). |
 | `src/whatsapp/connection.js` | 248 | Conexão/socket: `connectToWhatsApp`, cache de versão WA, `installStatusStanzaAck`, getters (`getSocket`, `getStatus`, `getQrCode`, `getStore`, `getSavedSessionIds`, `getAllSessions`). |
 | `src/whatsapp/connectionHandler.js` | 125 | Handler de `connection.update` (QR, close/open, reconexão com backoff) e helpers (`getDisconnectReasonName`, `computeReconnectDelayMs`). |
@@ -17,7 +17,7 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
 | `src/whatsapp/deliveryAck.js` | 45 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
 | `src/whatsapp/persistence.js` | 175 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels. |
-| `src/whatsapp/webhooks.js` | 38 | Disparo de webhooks (`sendWebhook`) com retry e assinatura. |
+| `src/whatsapp/webhooks.js` | 75 | Disparo de webhooks (`sendWebhook`/`postWebhook`) com retry, assinatura, validação anti-SSRF (`assertSafeWebhookUrl`) e redirects manuais revalidados. |
 | `src/whatsapp/contacts.js` | 326 | Contatos: merge, pushName, vCards, indexação LID<->PN, resync, update e save. |
 | `src/whatsapp/identities.js` | 153 | Resolução de identidade (`findGlobalPushName`, `resolveParticipantIdentity`). |
 | `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
@@ -28,12 +28,12 @@ Atualizar sempre que mover ou criar módulos.
 | `src/routes/directory.js` | 43 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. |
 | `src/routes/sessions.js` | 140 | Sessões (`/sessions`, `start`, `status`, `qr`, `logout`, `session`, `webhook`, `online-status`) e segmento `buttonSettingsRouter` (`button-settings`). |
 | `src/routes/chats.js` | 324 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*`. |
-| `src/routes/messages.js` | 330 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (`presence`) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). |
+| `src/routes/messages.js` | 334 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (`presence`) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). |
 | `src/routes/messagesButtons.js` | 176 | Segmento de botões interativos (`messages/buttons`, `messages/copy`) com `handleSendButtons` e camada anti-bloqueio. |
 | `src/routes/groups.js` | 126 | Rotas de grupos (`groups*`). |
 | `src/routes/labels.js` | 154 | Rotas de etiquetas (`labels*`). |
 | `src/routes/catalog.js` | 105 | Catálogo/coleções/produtos (`catalog`, `collections`, `product-*`). |
-| `src/routes/statuses.js` | 318 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
+| `src/routes/statuses.js` | 319 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
 | `src/evolutionRoutes.js` | 22 | Agregador fino: importa e monta os sub-routers de `src/evolution/*` preservando a ordem histórica das rotas. |
 | `src/evolution/shared.js` | 27 | Helpers compartilhados da camada Evolution: `requireConnection` parametrizado para `instance`, `resolveJid` com fallback e `resolveQuotedOption`. |
 | `src/evolution/instances.js` | 163 | Instância e sessões (`/instance/*`): `fetchInstances`, `create`, `connect`, `connectionState`, `logout`, `delete`, `update`. |
@@ -44,7 +44,10 @@ Atualizar sempre que mover ou criar módulos.
 | `src/evolution/groups.js` | 111 | Grupos (`/group/*`): `fetchAllGroups`, `participants`, `updateParticipant`. |
 | `src/evolution/labels.js` | 53 | Etiquetas (`/label/*`): `findLabels`, `handleLabel`. |
 | `src/evolution/statuses.js` | 105 | Status/stories e perfil (`/message/sendStatus`, `/chat/updateProfileStatus`, `/chat/fetchProfileStatus`). |
-| `src/http/middlewares.js` | 39 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })` e instância `upload` do multer. |
+| `src/http/middlewares.js` | 61 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })`, `createValidateSessionParam({ paramName, entityLabel })` (valida `:sessionId`/`:instance` no handler, 400 sem stacktrace) e reexport da instância `upload` do multer (definida em `src/http/uploads.js`). |
+| `src/http/uploads.js` | 77 | Upload (P0-2): instância `multer` com `dest = UPLOADS_DIR` e `limits { fileSize: UPLOAD_MAX_BYTES, files: 1 }`, `uploadSingle(field)` (cleanup de segurança em `res.on('finish'/'close')`), `cleanupRequestUploads(req)` (remove `req.file`/`req.files`), `uploadErrorHandler` (`LIMIT_FILE_SIZE` → HTTP 413 JSON) e `getUploadMaxBytes`. Depende apenas de `src/utils/uploadCleanup.js`. |
+| `src/utils/ssrf.js` | 335 | Anti-SSRF (P0-2): `classifyIp` (IPv4, IPv6, IPv4-mapped/compat), `assertSafeExternalUrl`/`downloadSafeBuffer` (modo mídia estrito, redirects manuais até 3 revalidados, timeout `MEDIA_DOWNLOAD_TIMEOUT_MS`, tamanho `MEDIA_DOWNLOAD_MAX_BYTES`) e `assertSafeWebhookUrl` (metadata sempre bloqueada; loopback/privados só via `WEBHOOK_ALLOWED_HOSTS`). Sem dependências internas (axios tardio). |
+| `src/utils/uploadCleanup.js` | 102 | Cleanup/GC de uploads (P0-2): `getUploadsDir` (`UPLOADS_DIR`, padrão `uploads/`), `getOrphanTtlMs` (`UPLOAD_ORPHAN_TTL_MS`, padrão 1h), `safeUnlink` (ignora `ENOENT`), `cleanupOrphanUploads({ dir, ttlMs, now })` e `startUploadsGc` (`setInterval(...).unref()`). Sem dependências internas. |
 | `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
 | `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
 | `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
@@ -68,6 +71,10 @@ graph TD
 
   httputil[src/http/: shared helpers]
   httputil --> httpmiddlewares[middlewares: requireConnection factory, multer upload]
+  httputil --> httUploads[uploads: multer limits, cleanup, 413]
+  server --> utils[src/utils/*]
+  utils --> utilsSsrf[ssrf: anti-SSRF]
+  utils --> utilsCleanup[uploadCleanup: TTL GC]
   httputil --> httpjid[jid: formatJid, resolveJid, matchPhone]
   httputil --> httppreview[messagePreview: preview, timestamp, quoted]
   httputil --> httpbuttons[buttons: fallback, format, build content]
@@ -167,6 +174,12 @@ graph TD
 
 ## Segurança P0-1 (identificadores e secrets)
 
+- `src/utils/ssrf.js` e `src/utils/uploadCleanup.js` são bases sem dependências internas.
+  Dependem deles: `src/http/uploads.js` (de `uploadCleanup`), `src/whatsapp/webhooks.js`,
+  `src/routes/messages.js` (indireto via `http/uploads`), `src/routes/statuses.js`,
+  `src/routes/sessions.js`, `src/evolution/messages.js`, `src/evolution/statuses.js`,
+  `src/evolution/webhooks.js` e `src/server.js` (sem ciclos; `utils/*` não importa nada de
+  `http`/`whatsapp`/`routes`/`evolution`).
 - `src/utils/sessionId.js` é a base sem dependências internas: valida `sessionId`/`instance`/
   `instanceName` com `^[a-zA-Z0-9_-]{1,64}$` e oferece `resolveInsideBase` para contenção de
   caminhos. Dependem dele: `src/sqliteAuthState.js`, `src/whatsapp/persistence.js`,

@@ -1,8 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const buttonsRouter = express.Router();
-const axios = require('axios');
 const { formatJid } = require('../http/jid');
+const { downloadSafeBuffer } = require('../utils/ssrf');
 const { whatsapp, requireConnection, resolveJid, resolveQuotedOption, validateInstanceParam } = require('./shared');
 
 // ==========================================
@@ -45,8 +45,8 @@ router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnec
 
         let buffer;
         if (media.startsWith('http://') || media.startsWith('https://')) {
-            const resp = await axios.get(media, { responseType: 'arraybuffer' });
-            buffer = Buffer.from(resp.data);
+            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+            buffer = (await downloadSafeBuffer(String(media))).buffer;
         } else {
             const base64Data = media.includes(';base64,') ? media.split(';base64,')[1] : media;
             buffer = Buffer.from(base64Data, 'base64');
@@ -95,8 +95,8 @@ router.post('/message/sendWhatsAppAudio/:instance', validateInstanceParam, requi
 
         let buffer;
         if (audio.startsWith('http://') || audio.startsWith('https://')) {
-            const resp = await axios.get(audio, { responseType: 'arraybuffer' });
-            buffer = Buffer.from(resp.data);
+            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+            buffer = (await downloadSafeBuffer(String(audio))).buffer;
         } else {
             const base64Data = audio.includes(';base64,') ? audio.split(';base64,')[1] : audio;
             buffer = Buffer.from(base64Data, 'base64');
