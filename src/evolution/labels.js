@@ -1,0 +1,53 @@
+const express = require('express');
+const router = express.Router();
+const { whatsapp, requireConnection, resolveJid } = require('./shared');
+
+// ==========================================
+// LABELS / ETIQUETAS (Evolution Compat)
+// ==========================================
+
+// GET /label/findLabels/:instance
+router.get('/label/findLabels/:instance', requireConnection, async (req, res) => {
+    try {
+        const { instance } = req.params;
+        const store = whatsapp.getStore(instance);
+        let labels = Object.values(store.labels || {});
+
+        if (labels.length === 0) {
+            const sock = whatsapp.getSocket(instance);
+            if (sock && typeof sock.resyncAppState === 'function') {
+                try {
+                    await sock.resyncAppState(['regular_high', 'regular_low', 'regular', 'critical_unblock_low', 'critical_block'], false);
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    labels = Object.values(store.labels || {});
+                } catch (_) { }
+            }
+        }
+
+        res.json(labels);
+    } catch (e) {
+        res.status(500).json([]);
+    }
+});
+
+// POST /label/handleLabel/:instance (action: add | remove)
+router.post('/label/handleLabel/:instance', requireConnection, async (req, res) => {
+    try {
+        const { instance } = req.params;
+        const { number, labelId, action = 'add' } = req.body;
+        const sock = whatsapp.getSocket(instance);
+        const jid = await resolveJid(sock, number);
+
+        if (action === 'remove') {
+            await sock.removeChatLabel(jid, String(labelId));
+        } else {
+            await sock.addChatLabel(jid, String(labelId));
+        }
+
+        res.json({ status: 'SUCCESS' });
+    } catch (e) {
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
+module.exports = router;

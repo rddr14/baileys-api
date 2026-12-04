@@ -34,7 +34,16 @@ Atualizar sempre que mover ou criar módulos.
 | `src/routes/labels.js` | 154 | Rotas de etiquetas (`labels*`). |
 | `src/routes/catalog.js` | 105 | Catálogo/coleções/produtos (`catalog`, `collections`, `product-*`). |
 | `src/routes/statuses.js` | 318 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
-| `src/evolutionRoutes.js` | 1329 | Camada de compatibilidade Evolution API v2. **Acima do limite.** |
+| `src/evolutionRoutes.js` | 22 | Agregador fino: importa e monta os sub-routers de `src/evolution/*` preservando a ordem histórica das rotas. |
+| `src/evolution/shared.js` | 27 | Helpers compartilhados da camada Evolution: `requireConnection` parametrizado para `instance`, `resolveJid` com fallback e `resolveQuotedOption`. |
+| `src/evolution/instances.js` | 163 | Instância e sessões (`/instance/*`): `fetchInstances`, `create`, `connect`, `connectionState`, `logout`, `delete`, `update`. |
+| `src/evolution/webhooks.js` | 68 | Configuração de webhooks (`/webhook/*`): `find` e `set`. |
+| `src/evolution/messages.js` | 327 | Envio de mensagens (`/message/*`): `sendText`, `sendMedia`, `sendWhatsAppAudio`, `sendLocation`, `sendContact`, `sendPoll`, `reaction`, `forwardMessage`/`forwardMessages` e segmento `buttonsRouter` (`sendButtons`). |
+| `src/evolution/chats.js` | 330 | Chat e presença (`/chat/*`): `whatsappNumbers`, `sendPresence`, `markMessageAsRead`, `markChatUnread`, `findChats`, `findContacts`, `updateContact`, `syncContacts`, `fetchHistoryOnDemand`, `saveContactOnDevice`, `findMessages`, `getBase64FromMediaMessage`, `fetchProfilePictureUrl`. |
+| `src/evolution/findContactsHelper.js` | 194 | Sub-helper interno de busca de contatos para `chats.js`. |
+| `src/evolution/groups.js` | 111 | Grupos (`/group/*`): `fetchAllGroups`, `participants`, `updateParticipant`. |
+| `src/evolution/labels.js` | 53 | Etiquetas (`/label/*`): `findLabels`, `handleLabel`. |
+| `src/evolution/statuses.js` | 105 | Status/stories e perfil (`/message/sendStatus`, `/chat/updateProfileStatus`, `/chat/fetchProfileStatus`). |
 | `src/http/middlewares.js` | 39 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })` e instância `upload` do multer. |
 | `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
 | `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
@@ -73,9 +82,14 @@ graph TD
   routes --> routestatus[status / catalog]
 
   evo --> evoinstance[instance]
+  evo --> evowebhook[webhook]
   evo --> evomessage[message]
   evo --> evochat[chat]
   evo --> evogroup[group]
+  evo --> evolabel[label]
+  evo --> evostatus[status / profile status]
+  evo --> evoshared[shared: requireConnection, resolveJid, resolveQuotedOption]
+  evochat --> evofindcontacts[findContactsHelper]
 
   wa --> facadefile[src/whatsapp.js: facade]
   facadefile --> waconn[connection]
@@ -122,6 +136,14 @@ graph TD
   `messages.textMediaRouter` → `sessions.buttonSettingsRouter` → `messagesButtons` →
   `messages.presenceRouter` → `messages.restRouter` → `chats.listRouter` → `groups` →
   `labels` → `catalog` → `statuses`. Alterar essa ordem muda o contrato HTTP.
+- `src/evolutionRoutes.js` é um agregador fino que monta os sub-routers de `src/evolution/*`
+  na ordem exata do arquivo original: `instances` → `webhooks` → `messages.router` → `chats` →
+  `groups` → `labels` → `messages.buttonsRouter` → `statuses`. O bloco de botões (`sendButtons`)
+  fica fisicamente entre labels e status no arquivo original, por isso é um segmento próprio do
+  agregador e não é contíguo a `messages`.
+- `src/evolution/*` compartilham `src/evolution/shared.js` (sem dependência entre domínios);
+  `chats.js` é o único que importa `findContactsHelper.js`. Nenhum sub-router importa outro
+  sub-router (sem ciclos).
 - `src/routes.js` e `src/evolutionRoutes.js` usam os helpers de `src/http/*`
   parametrizados para preservar diferenças (ex.: `resolveJid` strict vs fallback,
   `sessionId` vs `instance`, aliases de campos de botão).
