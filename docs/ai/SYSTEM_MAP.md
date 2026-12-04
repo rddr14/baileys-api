@@ -15,7 +15,7 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/statusOperations.js` | 317 | Status/stories: `sendTextStatus`, `sendMediaStatus`, `deleteStatus`, `listStatuses`, `readStatus`, `reactStatus`, `findMessageById` e `resolveStatusJidList`. |
 | `src/whatsapp/profileStatus.js` | 84 | Perfil/privacidade de status: `updateProfileStatus`, `fetchProfileStatus`, `getStatusPrivacy`, `updateStatusPrivacy`. |
 | `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
-| `src/whatsapp/deliveryAck.js` | 44 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
+| `src/whatsapp/deliveryAck.js` | 45 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
 | `src/whatsapp/persistence.js` | 175 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels. |
 | `src/whatsapp/webhooks.js` | 38 | Disparo de webhooks (`sendWebhook`) com retry e assinatura. |
 | `src/whatsapp/contacts.js` | 326 | Contatos: merge, pushName, vCards, indexação LID<->PN, resync, update e save. |
@@ -48,7 +48,7 @@ Atualizar sempre que mover ou criar módulos.
 | `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
 | `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
 | `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
-| `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Acima do limite. |
+| `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Único arquivo acima do limite de 350 linhas (exceção aprovada do P00; não modularizado). |
 | `src/sqliteAuthState.js` | 300 | Persistência de estado de autenticação (auth state) em SQLite. |
 | `src/apiKeyAuth.js` | 57 | Middleware de autenticação por API key. |
 
@@ -169,3 +169,9 @@ graph TD
 
 - Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.
 - Validar com `npm run test:contract` antes de concluir qualquer fase.
+- `npm test` executa toda a suíte (`node --test tests/*.test.js`): contrato de rotas/exports,
+  testes isolados de `src/whatsapp/*` (com mocks) e smoke HTTP ponta a ponta
+  (`tests/smoke.http.test.js`), que monta um app Express efêmero com `src/routes` +
+  `src/evolutionRoutes` (sem importar `server.js`) e valida respostas reais de rotas
+  somente-leitura. O smoke intercepta `better-sqlite3` para um banco em memória, portanto
+  nunca toca em `global_directory.db`, `webhooks.json` ou `session_settings.json`.
