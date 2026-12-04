@@ -1,0 +1,177 @@
+# SYSTEM_MAP — baileys-api
+
+Mapa da arquitetura atual e do alvo modular da refatoração P00 (Strangler Fig).
+Atualizar sempre que mover ou criar módulos.
+
+## Estado atual (`src/`)
+
+| Arquivo | Linhas | Responsabilidade |
+|---|---:|---|
+| `src/server.js` | 69 | Bootstrap Express, middlewares, montagem de routers, auto-conexão de sessões. |
+| `src/whatsapp.js` | 32 | Fachada fina: apenas importa e reexporta os módulos de `src/whatsapp/*` (incluindo `globalDirectory`). |
+| `src/whatsapp/connection.js` | 248 | Conexão/socket: `connectToWhatsApp`, cache de versão WA, `installStatusStanzaAck`, getters (`getSocket`, `getStatus`, `getQrCode`, `getStore`, `getSavedSessionIds`, `getAllSessions`). |
+| `src/whatsapp/connectionHandler.js` | 125 | Handler de `connection.update` (QR, close/open, reconexão com backoff) e helpers (`getDisconnectReasonName`, `computeReconnectDelayMs`). |
+| `src/whatsapp/lifecycle.js` | 77 | Ciclo de vida: `logout`, `resetSession`, `gracefulShutdown` e listeners únicos de `SIGINT`/`SIGTERM`. |
+| `src/whatsapp/statusOperations.js` | 317 | Status/stories: `sendTextStatus`, `sendMediaStatus`, `deleteStatus`, `listStatuses`, `readStatus`, `reactStatus`, `findMessageById` e `resolveStatusJidList`. |
+| `src/whatsapp/profileStatus.js` | 84 | Perfil/privacidade de status: `updateProfileStatus`, `fetchProfileStatus`, `getStatusPrivacy`, `updateStatusPrivacy`. |
+| `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
+| `src/whatsapp/deliveryAck.js` | 45 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
+| `src/whatsapp/persistence.js` | 175 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels. |
+| `src/whatsapp/webhooks.js` | 38 | Disparo de webhooks (`sendWebhook`) com retry e assinatura. |
+| `src/whatsapp/contacts.js` | 326 | Contatos: merge, pushName, vCards, indexação LID<->PN, resync, update e save. |
+| `src/whatsapp/identities.js` | 153 | Resolução de identidade (`findGlobalPushName`, `resolveParticipantIdentity`). |
+| `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
+| `src/whatsapp/statuses.js` | 125 | Status/stories em memória (`pruneStatuses`, `recordStatusMessage`, `recordStatusReceipt`). |
+| `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
+| `src/routes.js` | 31 | Agregador fino: importa e monta os sub-routers de `src/routes/*` preservando a ordem histórica exata das rotas. |
+| `src/routes/sse.js` | 62 | SSE de atendimento: `/atendimento-events/stream` e `/atendimento-events/emit` (`atendimentoSseClients`, `broadcastAtendimentoSse`). |
+| `src/routes/directory.js` | 43 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. |
+| `src/routes/sessions.js` | 140 | Sessões (`/sessions`, `start`, `status`, `qr`, `logout`, `session`, `webhook`, `online-status`) e segmento `buttonSettingsRouter` (`button-settings`). |
+| `src/routes/chats.js` | 324 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*`. |
+| `src/routes/messages.js` | 330 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (`presence`) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). |
+| `src/routes/messagesButtons.js` | 176 | Segmento de botões interativos (`messages/buttons`, `messages/copy`) com `handleSendButtons` e camada anti-bloqueio. |
+| `src/routes/groups.js` | 126 | Rotas de grupos (`groups*`). |
+| `src/routes/labels.js` | 154 | Rotas de etiquetas (`labels*`). |
+| `src/routes/catalog.js` | 105 | Catálogo/coleções/produtos (`catalog`, `collections`, `product-*`). |
+| `src/routes/statuses.js` | 318 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
+| `src/evolutionRoutes.js` | 22 | Agregador fino: importa e monta os sub-routers de `src/evolution/*` preservando a ordem histórica das rotas. |
+| `src/evolution/shared.js` | 27 | Helpers compartilhados da camada Evolution: `requireConnection` parametrizado para `instance`, `resolveJid` com fallback e `resolveQuotedOption`. |
+| `src/evolution/instances.js` | 163 | Instância e sessões (`/instance/*`): `fetchInstances`, `create`, `connect`, `connectionState`, `logout`, `delete`, `update`. |
+| `src/evolution/webhooks.js` | 68 | Configuração de webhooks (`/webhook/*`): `find` e `set`. |
+| `src/evolution/messages.js` | 327 | Envio de mensagens (`/message/*`): `sendText`, `sendMedia`, `sendWhatsAppAudio`, `sendLocation`, `sendContact`, `sendPoll`, `reaction`, `forwardMessage`/`forwardMessages` e segmento `buttonsRouter` (`sendButtons`). |
+| `src/evolution/chats.js` | 330 | Chat e presença (`/chat/*`): `whatsappNumbers`, `sendPresence`, `markMessageAsRead`, `markChatUnread`, `findChats`, `findContacts`, `updateContact`, `syncContacts`, `fetchHistoryOnDemand`, `saveContactOnDevice`, `findMessages`, `getBase64FromMediaMessage`, `fetchProfilePictureUrl`. |
+| `src/evolution/findContactsHelper.js` | 194 | Sub-helper interno de busca de contatos para `chats.js`. |
+| `src/evolution/groups.js` | 111 | Grupos (`/group/*`): `fetchAllGroups`, `participants`, `updateParticipant`. |
+| `src/evolution/labels.js` | 53 | Etiquetas (`/label/*`): `findLabels`, `handleLabel`. |
+| `src/evolution/statuses.js` | 105 | Status/stories e perfil (`/message/sendStatus`, `/chat/updateProfileStatus`, `/chat/fetchProfileStatus`). |
+| `src/http/middlewares.js` | 39 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })` e instância `upload` do multer. |
+| `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
+| `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
+| `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
+| `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Único arquivo acima do limite de 350 linhas (exceção aprovada do P00; não modularizado). |
+| `src/sqliteAuthState.js` | 300 | Persistência de estado de autenticação (auth state) em SQLite. |
+| `src/apiKeyAuth.js` | 57 | Middleware de autenticação por API key. |
+
+## Alvo modular
+
+```mermaid
+graph TD
+  server[src/server.js]
+
+  server --> http[src/http/*]
+  server --> routes[src/routes/*]
+  server --> evo[src/evolution/*]
+  server --> wa[src/whatsapp/*]
+
+  http --> httpmw[middlewares: auth, cors, json]
+  http --> httperr[error handling]
+
+  httputil[src/http/: shared helpers]
+  httputil --> httpmiddlewares[middlewares: requireConnection factory, multer upload]
+  httputil --> httpjid[jid: formatJid, resolveJid, matchPhone]
+  httputil --> httppreview[messagePreview: preview, timestamp, quoted]
+  httputil --> httpbuttons[buttons: fallback, format, build content]
+  routes --> httputil
+  evo --> httputil
+
+  routes --> routesess[sessions]
+  routes --> routemsg[messages]
+  routes --> routechat[chats & contacts]
+  routes --> routegroup[groups]
+  routes --> routelabel[labels]
+  routes --> routestatus[status / catalog]
+
+  evo --> evoinstance[instance]
+  evo --> evowebhook[webhook]
+  evo --> evomessage[message]
+  evo --> evochat[chat]
+  evo --> evogroup[group]
+  evo --> evolabel[label]
+  evo --> evostatus[status / profile status]
+  evo --> evoshared[shared: requireConnection, resolveJid, resolveQuotedOption]
+  evochat --> evofindcontacts[findContactsHelper]
+
+  wa --> facadefile[src/whatsapp.js: facade]
+  facadefile --> waconn[connection]
+  facadefile --> walife[lifecycle]
+  facadefile --> wastatops[statusOperations]
+  facadefile --> waprofile[profileStatus]
+  waconn --> waconnhandler[connectionHandler]
+  waconnhandler --> waconn
+  wastatops --> waconn
+  waprofile --> waconn
+  waprofile --> wastatops
+  wa --> wastore[store & persistence]
+  wa --> wawebhook[webhooks]
+  wa --> wacontact[contacts & directory]
+  wa --> wamessage[message operations]
+  wa --> wastatus[status / presence]
+
+  wa --> wamods[src/whatsapp/*]
+  wamods --> wastate[state: shared memory & constants]
+  wamods --> wadelivery[deliveryAck]
+  wamods --> wapersist[persistence]
+  wamods --> wawebhook2[webhooks]
+  wadelivery --> wastate
+  wapersist --> wastate
+  wawebhook2 --> wapersist
+
+  routemsg --> wa
+  routelabel --> wa
+  wastore --> sqlite[src/sqliteAuthState.js]
+  wacontact --> gdir[src/globalDirectory.js]
+```
+
+## Regras de dependência
+
+- `src/http/*` não depende de domínio (apenas de pacotes externos como `multer` e
+  `@whiskeysockets/baileys`). Acesso a sessão/store é injetado pelas camadas que
+  consomem os helpers: `createRequireConnection(..., { getSocket, getStatus })` e
+  `resolveQuotedOption(getStore, ...)`.
+- `src/routes.js` é um agregador fino que monta os sub-routers de `src/routes/*`
+  na ordem exata do arquivo original. A ordem não é contígua por domínio
+  (`check-number`/`profile` antes de `messages`; `button-settings` no meio do bloco
+  de mensagens; `presence` intercalado), por isso o agregador monta segmentos
+  na posição histórica: `sse` → `directory` → `sessions.router` → `chats.router` →
+  `messages.textMediaRouter` → `sessions.buttonSettingsRouter` → `messagesButtons` →
+  `messages.presenceRouter` → `messages.restRouter` → `chats.listRouter` → `groups` →
+  `labels` → `catalog` → `statuses`. Alterar essa ordem muda o contrato HTTP.
+- `src/evolutionRoutes.js` é um agregador fino que monta os sub-routers de `src/evolution/*`
+  na ordem exata do arquivo original: `instances` → `webhooks` → `messages.router` → `chats` →
+  `groups` → `labels` → `messages.buttonsRouter` → `statuses`. O bloco de botões (`sendButtons`)
+  fica fisicamente entre labels e status no arquivo original, por isso é um segmento próprio do
+  agregador e não é contíguo a `messages`.
+- `src/evolution/*` compartilham `src/evolution/shared.js` (sem dependência entre domínios);
+  `chats.js` é o único que importa `findContactsHelper.js`. Nenhum sub-router importa outro
+  sub-router (sem ciclos).
+- `src/routes.js` e `src/evolutionRoutes.js` usam os helpers de `src/http/*`
+  parametrizados para preservar diferenças (ex.: `resolveJid` strict vs fallback,
+  `sessionId` vs `instance`, aliases de campos de botão).
+- `src/routes/*` e `src/evolution/*` dependem de `src/whatsapp/*` (via fachada).
+- `src/whatsapp/*` não depende de routers (evita ciclos).
+- Fachadas (`src/whatsapp.js`, `src/routes.js`, `src/evolutionRoutes.js`) mantêm os
+  nomes exportados para preservar o contrato consumido por `src/server.js` e testes.
+- Dentro de `src/whatsapp/*`, `state.js` é a base sem dependências internas; `deliveryAck`
+  e `persistence` dependem apenas de `state`; `webhooks` depende de `persistence` (sem ciclos).
+- `identities` e `messages` dependem apenas de `state`/`globalDirectory`; `contacts` depende de
+  `state`, `webhooks` e `identities`; `statuses` depende de `state`; `store` depende de
+  `state`, `deliveryAck`, `persistence`, `webhooks`, `contacts` e `statuses`. Nenhum módulo de
+  `src/whatsapp/*` importa a fachada `src/whatsapp.js` (sem ciclos).
+- `connection` depende de `state`, `persistence`, `store` e `connectionHandler`; `connectionHandler`
+  depende de `state`, `persistence` e `webhooks` e usa `require` tardio (dentro de callbacks) de
+  `connection`/`lifecycle`, evitando ciclo de carregamento. `lifecycle` depende de `state` e
+  `sqliteAuthState`. `statusOperations` depende de `state`, `connection` e `statuses`; `profileStatus`
+  depende de `connection` e `statusOperations`. Nenhum desses importa a fachada.
+- Os listeners `SIGINT`/`SIGTERM` são registrados uma única vez em `lifecycle` (via `process.once`),
+  independentemente de quantos módulos exigirem a fachada.
+
+## Contrato
+
+- Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.
+- Validar com `npm run test:contract` antes de concluir qualquer fase.
+- `npm test` executa toda a suíte (`node --test tests/*.test.js`): contrato de rotas/exports,
+  testes isolados de `src/whatsapp/*` (com mocks) e smoke HTTP ponta a ponta
+  (`tests/smoke.http.test.js`), que monta um app Express efêmero com `src/routes` +
+  `src/evolutionRoutes` (sem importar `server.js`) e valida respostas reais de rotas
+  somente-leitura. O smoke intercepta `better-sqlite3` para um banco em memória, portanto
+  nunca toca em `global_directory.db`, `webhooks.json` ou `session_settings.json`.

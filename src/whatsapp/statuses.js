@@ -1,0 +1,125 @@
+const { STATUS_TTL_MS, MAX_STATUS_MESSAGES, isStatusJid, normalizeUserJid, unwrapBaileysMessageContent } = require('./state');
+
+function pruneStatuses(store) {
+    if (!store || !Array.isArray(store.statuses)) return;
+    const cutoffSec = Math.floor((Date.now() - STATUS_TTL_MS) / 1000);
+    store.statuses = store.statuses.filter((entry) => !entry.timestamp || entry.timestamp >= cutoffSec);
+    if (store.statuses.length > MAX_STATUS_MESSAGES) {
+        store.statuses = store.statuses.slice(store.statuses.length - MAX_STATUS_MESSAGES);
+    }
+}
+
+function normalizeStatusTimestamp(rawTs) {
+    let ts = rawTs;
+    if (ts && typeof ts === 'object' && typeof ts.low === 'number') {
+        ts = ts.low;
+    }
+    ts = Number(ts) || Math.floor(Date.now() / 1000);
+    if (ts > 10000000000) {
+        ts = Math.floor(ts / 1000);
+    }
+    return ts;
+}
+
+function recordStatusMessage(store, msg) {
+    if (!store || !msg?.key?.id || !isStatusJid(msg.key?.remoteJid)) return false;
+    if (!Array.isArray(store.statuses)) store.statuses = [];
+
+    const content = unwrapBaileysMessageContent(msg.message);
+    if (content?.protocolMessage?.type === 0 && content?.protocolMessage?.key?.id) {
+        const revokedId = content.protocolMessage.key.id;
+        store.statuses = store.statuses.filter((entry) => entry.id !== revokedId);
+        return true;
+    }
+
+    let type = 'unknown';
+    let text = null;
+    let caption = null;
+    let mimetype = null;
+    let backgroundArgb = null;
+    let font = null;
+    let seconds = null;
+
+    if (typeof content.conversation === 'string') {
+        type = 'text';
+        text = content.conversation;
+    } else if (content.extendedTextMessage) {
+        type = 'text';
+        text = content.extendedTextMessage.text || '';
+        backgroundArgb = content.extendedTextMessage.backgroundArgb ?? null;
+        font = content.extendedTextMessage.font ?? null;
+    } else if (content.imageMessage) {
+        type = 'image';
+        caption = content.imageMessage.caption || null;
+        mimetype = content.imageMessage.mimetype || 'image/jpeg';
+    } else if (content.videoMessage) {
+        type = 'video';
+        caption = content.videoMessage.caption || null;
+        mimetype = content.videoMessage.mimetype || 'video/mp4';
+        seconds = content.videoMessage.seconds ?? null;
+    } else if (content.audioMessage) {
+        type = 'audio';
+        mimetype = content.audioMessage.mimetype || 'audio/ogg';
+        seconds = content.audioMessage.seconds ?? null;
+        backgroundArgb = content.audioMessage.backgroundArgb ?? null;
+    }
+
+    const participant = normalizeUserJid(msg.key?.participant || msg.key?.participantAlt || msg.participant || '') || null;
+    const entry = {
+        id: msg.key.id,
+        participant,
+        fromMe: Boolean(msg.key?.fromMe),
+        pushName: msg.pushName || null,
+        timestamp: normalizeStatusTimestamp(msg.messageTimestamp),
+        type,
+        text,
+        caption,
+        mimetype,
+        backgroundArgb,
+        font,
+        seconds,
+        raw: msg
+    };
+
+    const existingIdx = store.statuses.findIndex((item) => item.id === entry.id);
+    if (existingIdx !== -1) {
+        store.statuses[existingIdx] = entry;
+    } else {
+        store.statuses.push(entry);
+    }
+    pruneStatuses(store);
+    return true;
+}
+
+function recordStatusReceipt(store, item) {
+    if (!store || !isStatusJid(item?.key?.remoteJid) || !item?.key?.id) return false;
+    const msgId = item.key.id;
+    const userJid = normalizeUserJid(item.receipt?.userJid || item.key?.participant || '') || item.receipt?.userJid || null;
+    if (!userJid) return false;
+
+    if (!store.statusReceipts[msgId]) store.statusReceipts[msgId] = [];
+    const list = store.statusReceipts[msgId];
+    const receiptEntry = {
+        userJid,
+        receiptTimestamp: item.receipt?.receiptTimestamp ?? null,
+        readTimestamp: item.receipt?.readTimestamp ?? null
+    };
+    const idx = list.findIndex((r) => r.userJid === userJid);
+    if (idx !== -1) {
+        list[idx] = {
+            userJid,
+            receiptTimestamp: receiptEntry.receiptTimestamp ?? list[idx].receiptTimestamp,
+            readTimestamp: receiptEntry.readTimestamp ?? list[idx].readTimestamp
+        };
+    } else {
+        list.push(receiptEntry);
+    }
+    return true;
+}
+
+module.exports = {
+    pruneStatuses,
+    normalizeStatusTimestamp,
+    recordStatusMessage,
+    recordStatusReceipt
+};

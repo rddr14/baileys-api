@@ -1,0 +1,154 @@
+const express = require('express');
+const router = express.Router();
+const whatsapp = require('../whatsapp');
+const { createRequireConnection } = require('../http/middlewares');
+
+const requireConnection = createRequireConnection(
+    { paramName: 'sessionId', entityLabel: 'Sessão' },
+    { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
+);
+
+// ==========================================
+// 4. ROTAS DE LABELS (ETIQUETAS)
+// ==========================================
+
+// Lista todos os labels disponíveis no WhatsApp Business
+router.get('/:sessionId/labels', requireConnection, async (req, res) => {
+    try {
+        const store = whatsapp.getStore(req.params.sessionId);
+        let labels = Object.values(store.labels || {});
+        
+        // Se ainda não tiver labels na RAM, força o Baileys a sincronizar os patches do appState
+        if (labels.length === 0) {
+            const sock = whatsapp.getSocket(req.params.sessionId);
+            if (sock && typeof sock.resyncAppState === 'function') {
+                try {
+                    console.log(`[${req.params.sessionId}] Forçando resyncAppState para obter Labels...`);
+                    await sock.resyncAppState(['regular_high', 'regular_low', 'regular', 'critical_unblock_low', 'critical_block'], false);
+                    // Aguarda 1.5 segundo para processar as mutações que disparam labels.edit
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    labels = Object.values(store.labels || {});
+                } catch (syncErr) {
+                    console.error('Erro ao executar resyncAppState:', syncErr);
+                }
+            }
+        }
+        
+        res.json({ success: true, labels });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// Cria uma nova etiqueta no WhatsApp Business
+router.post('/:sessionId/labels/create', requireConnection, async (req, res) => {
+    try {
+        const { name, color = 0, id } = req.body;
+        if (!name) {
+            return res.status(400).json({ error: 'O nome da etiqueta é obrigatório.' });
+        }
+
+        const store = whatsapp.getStore(req.params.sessionId);
+        const sock = whatsapp.getSocket(req.params.sessionId);
+
+        // Se não informar ID, gera o próximo ID baseado nos existentes ou timestamp
+        const existingIds = Object.keys(store.labels || {}).map(Number).filter(n => !isNaN(n));
+        const nextId = id ? String(id) : String(existingIds.length > 0 ? Math.max(...existingIds) + 1 : Math.floor(Date.now() / 1000));
+
+        await sock.addLabel('', {
+            id: nextId,
+            name: String(name),
+            color: Number(color) || 0,
+            deleted: false
+        });
+
+        res.json({ 
+            success: true, 
+            message: 'Etiqueta criada com sucesso!',
+            label: { id: nextId, name, color: Number(color) || 0 }
+        });
+    } catch (error) {
+        console.error('Erro ao criar etiqueta:', error);
+        res.status(500).json({ error: error.message || 'Falha ao criar etiqueta.' });
+    }
+});
+
+// Exclui uma etiqueta do WhatsApp Business pelo ID
+router.delete('/:sessionId/labels/:labelId', requireConnection, async (req, res) => {
+    try {
+        const { labelId } = req.params;
+        const sock = whatsapp.getSocket(req.params.sessionId);
+        const store = whatsapp.getStore(req.params.sessionId);
+
+        await sock.addLabel('', {
+            id: String(labelId),
+            deleted: true
+        });
+
+        // Remove do cache em memória e do disco se existir
+        if (store && store.labels && store.labels[labelId]) {
+            delete store.labels[labelId];
+        }
+
+        res.json({ 
+            success: true, 
+            message: `Etiqueta ${labelId} removida com sucesso!` 
+        });
+    } catch (error) {
+        console.error('Erro ao remover etiqueta:', error);
+        res.status(500).json({ error: error.message || 'Falha ao remover etiqueta.' });
+    }
+});
+
+router.post('/:sessionId/labels/chat/add', requireConnection, async (req, res) => {
+    try {
+        const { number, labelId } = req.body;
+        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const sock = whatsapp.getSocket(req.params.sessionId);
+        await sock.addChatLabel(jid, String(labelId));
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Erro ao adicionar label:', error);
+        res.status(500).json({ error: error.message || 'Falha ao adicionar etiqueta ao chat.' });
+    }
+});
+
+router.post('/:sessionId/labels/chat/remove', requireConnection, async (req, res) => {
+    try {
+        const { number, labelId } = req.body;
+        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const sock = whatsapp.getSocket(req.params.sessionId);
+        await sock.removeChatLabel(jid, String(labelId));
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Erro ao remover label:', error);
+        res.status(500).json({ error: error.message || 'Falha ao remover etiqueta.' });
+    }
+});
+
+router.post('/:sessionId/labels/message/add', requireConnection, async (req, res) => {
+    try {
+        const { number, messageId, labelId } = req.body;
+        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const sock = whatsapp.getSocket(req.params.sessionId);
+        await sock.addMessageLabel(jid, messageId, String(labelId));
+        res.json({ success: true });
+    } catch (error) {
+        res.status(500).json({ error: 'Falha ao adicionar etiqueta na mensagem.' });
+    }
+});
+
+router.post('/:sessionId/labels/message/remove', requireConnection, async (req, res) => {
+    try {
+        const { number, messageId, labelId } = req.body;
+        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const sock = whatsapp.getSocket(req.params.sessionId);
+        await sock.removeMessageLabel(jid, messageId, String(labelId));
+        res.json({ success: true });
+    } catch (error) {
+        console.error('Erro ao remover label de mensagem:', error);
+        res.status(500).json({ error: error.message || 'Falha ao remover etiqueta.' });
+    }
+});
+
+module.exports = router;

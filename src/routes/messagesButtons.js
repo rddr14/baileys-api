@@ -1,0 +1,176 @@
+const express = require('express');
+const whatsapp = require('../whatsapp');
+const { createRequireConnection } = require('../http/middlewares');
+const { resolveJid } = require('../http/jid');
+const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
+
+const requireConnection = createRequireConnection(
+    { paramName: 'sessionId', entityLabel: 'Sessão' },
+    { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
+);
+
+// ==========================================
+// MENSAGENS COM BOTÕES INTERATIVOS (PIX / 2FA)
+// ==========================================
+
+const buttonsRouter = express.Router();
+
+// Envia mensagem com botões interativos + Camada de Proteção Anti-Bloqueio (Pix / 2FA)
+async function handleSendButtons(req, res) {
+    try {
+        const sessionId = req.params.sessionId;
+        const { number, title, body, footer, buttons, protectionMode, fallbackTimeoutMs } = req.body;
+        if (!number || !body) {
+            return res.status(400).json({ error: 'Faltando "number" ou "body" (texto principal).' });
+        }
+
+        const sock = whatsapp.getSocket(sessionId);
+        let jid;
+        try {
+            jid = await resolveJid(sock, number);
+        } catch (e) {
+            return res.status(422).json({ success: false, error: e.message });
+        }
+
+        const sessionBtnConfig = whatsapp.getButtonSettings(sessionId);
+        const activeMode = protectionMode || sessionBtnConfig.mode || 'smart_fallback';
+        const activeTimeout = Number(fallbackTimeoutMs) || sessionBtnConfig.fallbackTimeoutMs || 12000;
+
+        const inputButtons = Array.isArray(buttons) && buttons.length > 0
+            ? buttons
+            : [
+                { type: 'quick_reply', text: 'Sim ✅', id: 'btn_sim' },
+                { type: 'quick_reply', text: 'Não ❌', id: 'btn_nao' }
+            ];
+
+        // MODO 1: Kill-Switch ativo (text_only) -> Nem tenta enviar botão interativo, envia direto em texto + código isolado
+        if (activeMode === 'text_only') {
+            const fallbackIds = await sendFallbackTextAndCodes(sock, jid, {
+                title,
+                body,
+                footer,
+                buttons: inputButtons,
+                sendMainText: true
+            });
+
+            return res.json({
+                success: true,
+                modeUsed: 'text_only',
+                messageId: fallbackIds[0] || null,
+                fallbackMessageIds: fallbackIds,
+                resolvedJid: jid
+            });
+        }
+
+        // Formata os botões interativos (formato oficial moderno do WhatsApp)
+        const formattedButtons = formatInteractiveButtons(inputButtons);
+
+        const messageContent = buildInteractiveMessageContent({ title, body, footer, formattedButtons });
+
+        const msg = generateInteractiveMessage(jid, messageContent, sock.user.id);
+
+        await sock.relayMessage(
+            jid,
+            msg.message,
+            {
+                messageId: msg.key.id,
+                additionalNodes: [
+                    {
+                        tag: 'biz',
+                        attrs: {},
+                        content: [
+                            {
+                                tag: 'interactive',
+                                attrs: { type: 'native_flow', v: '1' },
+                                content: [
+                                    {
+                                        tag: 'native_flow',
+                                        attrs: { v: '9', name: 'mixed' }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        );
+
+        // MODO 2: Dupla Garantia (dual) -> Envia o botão interativo e logo em seguida manda o código puro separado
+        if (activeMode === 'dual') {
+            setTimeout(async () => {
+                try {
+                    await sendFallbackTextAndCodes(sock, jid, {
+                        title,
+                        body,
+                        footer,
+                        buttons: inputButtons,
+                        sendMainText: false // O texto já foi no botão, envia apenas o código puro isolado
+                    });
+                } catch (err) {
+                    console.error(`[${sessionId}] Erro no envio secundário (dual):`, err.message);
+                }
+            }, 600);
+        }
+
+        // MODO 3: Fallback Inteligente (smart_fallback) -> Monitora se o 2º check chega no tempo limite
+        if (activeMode === 'smart_fallback') {
+            whatsapp.waitForDeliveryAck(sessionId, msg.key.id, activeTimeout).then(async (delivered) => {
+                if (!delivered) {
+                    console.warn(`[${sessionId}] ⚠️ Botão ${msg.key.id} para ${jid} não confirmou entrega (2 checks) em ${activeTimeout}ms. Disparando fallback em texto!`);
+                    try {
+                        await sendFallbackTextAndCodes(sock, jid, {
+                            title,
+                            body,
+                            footer,
+                            buttons: inputButtons,
+                            sendMainText: true
+                        });
+                    } catch (err) {
+                        console.error(`[${sessionId}] Falha ao enviar fallback automático:`, err.message);
+                    }
+                } else {
+                    console.log(`[${sessionId}] ✓ Botão ${msg.key.id} confirmado pelo aparelho de destino (2 checks).`);
+                }
+            });
+        }
+
+        res.json({
+            success: true,
+            modeUsed: activeMode,
+            fallbackTimeoutMs: activeMode === 'smart_fallback' ? activeTimeout : null,
+            messageId: msg.key.id,
+            resolvedJid: jid,
+            buttonsCount: formattedButtons.length
+        });
+    } catch (error) {
+        console.error('Erro ao enviar botões:', error);
+        res.status(500).json({ error: 'Falha ao enviar botões.', detail: error.message });
+    }
+}
+
+buttonsRouter.post('/:sessionId/messages/buttons', requireConnection, handleSendButtons);
+
+// Rota dedicada e simplificada para Pix Copia e Cola e códigos 2FA
+buttonsRouter.post('/:sessionId/messages/copy', requireConnection, async (req, res) => {
+    const { number, title, body, footer, buttonText, code, protectionMode, fallbackTimeoutMs } = req.body;
+    req.body = {
+        number,
+        title: title || '',
+        body: body || 'Utilize o botão abaixo para copiar o código:',
+        footer: footer || '',
+        protectionMode,
+        fallbackTimeoutMs,
+        buttons: [
+            {
+                type: 'copy',
+                text: buttonText || 'Copiar Código',
+                code: code
+            }
+        ]
+    };
+    return handleSendButtons(req, res);
+});
+
+// ==========================================
+
+module.exports = buttonsRouter;
