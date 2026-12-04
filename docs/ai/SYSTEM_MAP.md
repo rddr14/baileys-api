@@ -23,8 +23,12 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
 | `src/whatsapp/statuses.js` | 125 | Status/stories em memória (`pruneStatuses`, `recordStatusMessage`, `recordStatusReceipt`). |
 | `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
-| `src/routes.js` | 1848 | Rotas REST nativas `/api/*` (sessões, mensagens, chats, contatos, grupos, labels, catálogo, status). **Acima do limite.** |
-| `src/evolutionRoutes.js` | 1446 | Camada de compatibilidade Evolution API v2. **Acima do limite.** |
+| `src/routes.js` | 1660 | Rotas REST nativas `/api/*` (sessões, mensagens, chats, contatos, grupos, labels, catálogo, status). **Acima do limite.** |
+| `src/evolutionRoutes.js` | 1329 | Camada de compatibilidade Evolution API v2. **Acima do limite.** |
+| `src/http/middlewares.js` | 39 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })` e instância `upload` do multer. |
+| `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
+| `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
+| `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
 | `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Acima do limite. |
 | `src/sqliteAuthState.js` | 300 | Persistência de estado de autenticação (auth state) em SQLite. |
 | `src/apiKeyAuth.js` | 57 | Middleware de autenticação por API key. |
@@ -42,6 +46,14 @@ graph TD
 
   http --> httpmw[middlewares: auth, cors, json]
   http --> httperr[error handling]
+
+  httputil[src/http/: shared helpers]
+  httputil --> httpmiddlewares[middlewares: requireConnection factory, multer upload]
+  httputil --> httpjid[jid: formatJid, resolveJid, matchPhone]
+  httputil --> httppreview[messagePreview: preview, timestamp, quoted]
+  httputil --> httpbuttons[buttons: fallback, format, build content]
+  routes --> httputil
+  evo --> httputil
 
   routes --> routesess[sessions]
   routes --> routemsg[messages]
@@ -88,7 +100,13 @@ graph TD
 
 ## Regras de dependência
 
-- `src/http/*` não depende de domínio.
+- `src/http/*` não depende de domínio (apenas de pacotes externos como `multer` e
+  `@whiskeysockets/baileys`). Acesso a sessão/store é injetado pelas camadas que
+  consomem os helpers: `createRequireConnection(..., { getSocket, getStatus })` e
+  `resolveQuotedOption(getStore, ...)`.
+- `src/routes.js` e `src/evolutionRoutes.js` usam os helpers de `src/http/*`
+  parametrizados para preservar diferenças (ex.: `resolveJid` strict vs fallback,
+  `sessionId` vs `instance`, aliases de campos de botão).
 - `src/routes/*` e `src/evolution/*` dependem de `src/whatsapp/*` (via fachada).
 - `src/whatsapp/*` não depende de routers (evita ciclos).
 - Fachadas (`src/whatsapp.js`, `src/routes.js`, `src/evolutionRoutes.js`) mantêm os

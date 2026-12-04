@@ -2,46 +2,22 @@ const express = require('express');
 const router = express.Router();
 const whatsapp = require('./whatsapp');
 const axios = require('axios');
-const { proto, generateWAMessageFromContent } = require('@whiskeysockets/baileys');
+const { createRequireConnection } = require('./http/middlewares');
+const { formatJid, resolveJid: resolveJidHelper, matchPhone } = require('./http/jid');
+const { resolveQuotedOption: resolveQuotedOptionHelper } = require('./http/messagePreview');
+const { formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('./http/buttons');
 
-// Middleware para verificar conexão da sessão
-function requireConnection(req, res, next) {
-    const { instance } = req.params;
-    if (!instance) {
-        return res.status(400).json({ error: 'Instance/Session ID é obrigatório na URL.' });
-    }
-    try {
-        const sock = whatsapp.getSocket(instance);
-        if (whatsapp.getStatus(instance) !== 'connected') {
-            return res.status(503).json({ error: `Instância ${instance} não está conectada ao WhatsApp.` });
-        }
-        next();
-    } catch (e) {
-        return res.status(404).json({ error: e.message });
-    }
-}
-
-function formatJid(number) {
-    if (!number) return null;
-    const clean = String(number).replace(/@.*/g, '').replace(/[^0-9]/g, '');
-    if (number.includes('@g.us')) return `${clean}@g.us`;
-    return `${clean}@s.whatsapp.net`;
-}
+const requireConnection = createRequireConnection(
+    { paramName: 'instance', entityLabel: 'Instância' },
+    { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
+);
 
 async function resolveJid(sock, number) {
-    if (!number) return null;
-    const str = String(number);
-    if (str.includes('@g.us') || str.includes('@broadcast') || str.includes('@newsletter') || str.includes('@lid')) {
-        return str;
-    }
-    const clean = str.replace(/@.*/g, '').replace(/[^0-9]/g, '');
-    try {
-        const [result] = await sock.onWhatsApp(clean);
-        if (result && result.exists && result.jid) {
-            return result.jid;
-        }
-    } catch (_) { }
-    return `${clean}@s.whatsapp.net`;
+    return resolveJidHelper(sock, number, { strict: false });
+}
+
+function resolveQuotedOption(instance, jid, reqBody) {
+    return resolveQuotedOptionHelper(whatsapp.getStore, instance, jid, reqBody);
 }
 
 // ==========================================
@@ -266,37 +242,7 @@ router.post('/webhook/set/:instance', (req, res) => {
 });
 
 // Helper para resolver mensagem citada (quoted) na store
-function resolveQuotedOption(instance, jid, reqBody) {
-    const { quoted, options: msgOpts, quotedId } = reqBody || {};
-    const qKey = quoted?.key || msgOpts?.quoted?.key || (quotedId ? { id: quotedId } : null);
-    if (!qKey || !qKey.id) return {};
-
-    const store = whatsapp.getStore(instance);
-    if (store && store.messages) {
-        const chatMsgs = store.messages[jid] || [];
-        const found = chatMsgs.find(m => m.key?.id === qKey.id);
-        if (found) {
-            return { quoted: found };
-        }
-        for (const list of Object.values(store.messages)) {
-            const anyFound = (list || []).find(m => m.key?.id === qKey.id);
-            if (anyFound) {
-                return { quoted: anyFound };
-            }
-        }
-    }
-
-    return {
-        quoted: {
-            key: {
-                remoteJid: qKey.remoteJid || jid,
-                fromMe: Boolean(qKey.fromMe),
-                id: qKey.id
-            },
-            message: quoted?.message || { conversation: '' }
-        }
-    };
-}
+// (implementação em src/http/messagePreview.js)
 
 // ==========================================
 // 3. ENVIO DE MENSAGENS (Evolution Compat)
@@ -835,19 +781,6 @@ const handleFindContacts = async (req, res) => {
 
         let contacts = Array.from(uniqueContactsMap.values());
 
-        const matchPhone = (contactNum, searchNum) => {
-            if (!contactNum || !searchNum) return false;
-            const cClean = String(contactNum).replace(/[^0-9]/g, '');
-            const sClean = String(searchNum).replace(/[^0-9]/g, '');
-            if (!cClean || !sClean) return false;
-            if (cClean === sClean) return true;
-            if (cClean.includes(sClean)) return true;
-            if (cClean.length >= 8 && sClean.length >= 8) {
-                return cClean.slice(-8) === sClean.slice(-8);
-            }
-            return false;
-        };
-
         if (filterNumber) {
             contacts = contacts.filter(c => matchPhone(c.number, filterNumber));
         }
@@ -1245,61 +1178,11 @@ router.post('/message/sendButtons/:instance', requireConnection, async (req, res
             return res.json(mainMsg);
         }
 
-        const formattedButtons = rawButtons.map((btn, i) => {
-            const bType = btn.type || 'quick_reply';
-            if (bType === 'copy') {
-                return {
-                    name: 'cta_copy',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || btn.displayText || 'Copiar Código',
-                        id: btn.id || `copy_${i + 1}`,
-                        copy_code: btn.code || btn.copyCode || btn.text
-                    })
-                };
-            } else if (bType === 'url') {
-                return {
-                    name: 'cta_url',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || btn.displayText || 'Abrir Link',
-                        url: btn.url,
-                        merchant_url: btn.url
-                    })
-                };
-            } else if (bType === 'call') {
-                return {
-                    name: 'cta_call',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || btn.displayText || 'Ligar',
-                        phone_number: btn.phone || btn.phoneNumber
-                    })
-                };
-            }
-            return {
-                name: 'quick_reply',
-                buttonParamsJson: JSON.stringify({
-                    display_text: btn.text || btn.displayText || `Opção ${i + 1}`,
-                    id: btn.id || `btn_${i + 1}`
-                })
-            };
-        });
+        const formattedButtons = formatInteractiveButtons(rawButtons);
 
-        const msg = generateWAMessageFromContent(
-            jid,
-            {
-                viewOnceMessage: {
-                    message: {
-                        messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
-                        interactiveMessage: {
-                            body: { text: mainText },
-                            footer: footer ? { text: footer } : undefined,
-                            header: title ? { title, hasMediaAttachment: false } : undefined,
-                            nativeFlowMessage: { buttons: formattedButtons, messageParamsJson: '' }
-                        }
-                    }
-                }
-            },
-            { userJid: sock.user.id }
-        );
+        const messageContent = buildInteractiveMessageContent({ title, body: mainText, footer, formattedButtons });
+
+        const msg = generateInteractiveMessage(jid, messageContent, sock.user.id);
 
         await sock.relayMessage(jid, msg.message, {
             messageId: msg.key.id,

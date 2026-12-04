@@ -1,51 +1,17 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('./whatsapp');
-const multer = require('multer');
 const fs = require('fs');
 const axios = require('axios');
-const { proto, generateWAMessageFromContent } = require('@whiskeysockets/baileys');
+const { createRequireConnection, upload } = require('./http/middlewares');
+const { formatJid, resolveJid, matchPhone } = require('./http/jid');
+const { extractLastMessagePreview, normalizeMessageTimestamp } = require('./http/messagePreview');
+const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('./http/buttons');
 
-const upload = multer({ dest: 'uploads/' });
-
-/**
- * Valida e resolve o JID correto de um número via onWhatsApp().
- * Retorna o JID oficial do WhatsApp (pode corrigir dígitos do número).
- * Lança um erro se o número não existir no WhatsApp.
- */
-async function resolveJid(sock, number) {
-    if (typeof number === 'string' && (number.includes('@g.us') || number.includes('@broadcast') || number.includes('@newsletter') || number.includes('@lid'))) {
-        return number;
-    }
-    // Limpa o número: remove @..., espaços, +, hífens
-    const cleanNumber = String(number).replace(/@.*/g, '').replace(/[^0-9]/g, '');
-    
-    const [result] = await sock.onWhatsApp(cleanNumber);
-    
-    if (!result || !result.exists) {
-        throw new Error(`Número ${cleanNumber} não encontrado no WhatsApp.`);
-    }
-    
-    return result.jid; // JID oficial e corrigido pelo WhatsApp
-}
-
-// Middleware genérico para rotas que exigem conexão
-function requireConnection(req, res, next) {
-    const { sessionId } = req.params;
-    if (!sessionId) {
-        return res.status(400).json({ error: 'Session ID é obrigatório na URL.' });
-    }
-    
-    try {
-        const sock = whatsapp.getSocket(sessionId);
-        if (whatsapp.getStatus(sessionId) !== 'connected') {
-            return res.status(503).json({ error: `Sessão ${sessionId} não está conectada ao WhatsApp.` });
-        }
-        next();
-    } catch (e) {
-        return res.status(404).json({ error: e.message });
-    }
-}
+const requireConnection = createRequireConnection(
+    { paramName: 'sessionId', entityLabel: 'Sessão' },
+    { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
+);
 
 // ==========================================
 // 0. SSE HUB DE ATENDIMENTO EM TEMPO REAL
@@ -499,50 +465,6 @@ router.put('/:sessionId/button-settings', (req, res) => {
     }
 });
 
-/**
- * Helper centralizado para envio de textos/códigos de contingência (Pix e 2FA)
- * Envia os códigos 'copy' em balões isolados para facilitar o "segurar e copiar" no celular.
- */
-async function sendFallbackTextAndCodes(sock, jid, { title, body, footer, buttons = [], sendMainText = true }) {
-    const sentFallbackIds = [];
-
-    if (sendMainText) {
-        const parts = [];
-        if (title) parts.push(`*${title}*`);
-        if (body) parts.push(body);
-
-        // Lista links, telefones ou opções caso não sejam botões de cópia
-        const extraLines = [];
-        buttons.forEach((btn, idx) => {
-            const bType = btn.type || 'quick_reply';
-            if (bType === 'url' && btn.url) {
-                extraLines.push(`🔗 *${btn.text || 'Link'}:* ${btn.url}`);
-            } else if (bType === 'call' && btn.phone) {
-                extraLines.push(`📞 *${btn.text || 'Telefone'}:* ${btn.phone}`);
-            } else if (bType === 'quick_reply' && buttons.every(b => (b.type || 'quick_reply') !== 'copy')) {
-                extraLines.push(`• ${btn.text || `Opção ${idx + 1}`}`);
-            }
-        });
-
-        if (extraLines.length > 0) parts.push(extraLines.join('\n'));
-        if (footer) parts.push(`_${footer}_`);
-
-        const mainRes = await sock.sendMessage(jid, { text: parts.join('\n\n') });
-        if (mainRes?.key?.id) sentFallbackIds.push(mainRes.key.id);
-    }
-
-    // Dispara cada botão do tipo 'copy' (Pix ou 2FA) isolado em uma mensagem limpa
-    const copyButtons = buttons.filter(b => b.type === 'copy' && (b.code || b.text));
-    for (const copyBtn of copyButtons) {
-        const rawCode = String(copyBtn.code || copyBtn.text).trim();
-        await new Promise(r => setTimeout(r, 400));
-        const codeRes = await sock.sendMessage(jid, { text: rawCode });
-        if (codeRes?.key?.id) sentFallbackIds.push(codeRes.key.id);
-    }
-
-    return sentFallbackIds;
-}
-
 // Envia mensagem com botões interativos + Camada de Proteção Anti-Bloqueio (Pix / 2FA)
 async function handleSendButtons(req, res) {
     try {
@@ -591,72 +513,11 @@ async function handleSendButtons(req, res) {
         }
 
         // Formata os botões interativos (formato oficial moderno do WhatsApp)
-        const formattedButtons = inputButtons.map((btn, index) => {
-            const btnType = btn.type || 'quick_reply';
-            if (btnType === 'url') {
-                return {
-                    name: 'cta_url',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || 'Abrir Link',
-                        url: btn.url,
-                        merchant_url: btn.url
-                    })
-                };
-            } else if (btnType === 'call') {
-                return {
-                    name: 'cta_call',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || 'Ligar',
-                        phone_number: btn.phone
-                    })
-                };
-            } else if (btnType === 'copy') {
-                return {
-                    name: 'cta_copy',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || 'Copiar Código',
-                        id: btn.id || `copy_${index + 1}`,
-                        copy_code: btn.code || btn.text
-                    })
-                };
-            } else {
-                return {
-                    name: 'quick_reply',
-                    buttonParamsJson: JSON.stringify({
-                        display_text: btn.text || `Opção ${index + 1}`,
-                        id: btn.id || `btn_${index + 1}`
-                    })
-                };
-            }
-        });
+        const formattedButtons = formatInteractiveButtons(inputButtons);
 
-        const interactiveMessage = {
-            body: { text: body },
-            footer: footer ? { text: footer } : undefined,
-            header: title ? { title: title, hasMediaAttachment: false } : undefined,
-            nativeFlowMessage: {
-                buttons: formattedButtons,
-                messageParamsJson: ''
-            }
-        };
+        const messageContent = buildInteractiveMessageContent({ title, body, footer, formattedButtons });
 
-        const messageContent = {
-            viewOnceMessage: {
-                message: {
-                    messageContextInfo: {
-                        deviceListMetadata: {},
-                        deviceListMetadataVersion: 2
-                    },
-                    interactiveMessage: interactiveMessage
-                }
-            }
-        };
-
-        const msg = generateWAMessageFromContent(
-            jid,
-            messageContent,
-            { userJid: sock.user.id }
-        );
+        const msg = generateInteractiveMessage(jid, messageContent, sock.user.id);
 
         await sock.relayMessage(
             jid,
@@ -939,42 +800,6 @@ router.get('/:sessionId/messages/download-media/:messageId', requireConnection, 
 // 3. CONSULTAS DE LISTAS
 // ==========================================
 
-function extractLastMessagePreview(msg) {
-    if (!msg || !msg.message) return '';
-    let m = msg.message;
-    for (let i = 0; i < 4; i++) {
-        if (m.ephemeralMessage?.message) m = m.ephemeralMessage.message;
-        else if (m.viewOnceMessage?.message) m = m.viewOnceMessage.message;
-        else if (m.viewOnceMessageV2?.message) m = m.viewOnceMessageV2.message;
-        else if (m.viewOnceMessageV2Extension?.message) m = m.viewOnceMessageV2Extension.message;
-        else if (m.documentWithCaptionMessage?.message) m = m.documentWithCaptionMessage.message;
-        else break;
-    }
-
-    if (m.conversation) return m.conversation;
-    if (m.extendedTextMessage?.text) return m.extendedTextMessage.text;
-    if (m.imageMessage) return m.imageMessage.caption || '[Imagem]';
-    if (m.videoMessage) return m.videoMessage.caption || '[Vídeo]';
-    if (m.audioMessage) return '[Áudio]';
-    if (m.documentMessage) return m.documentMessage.caption || `[Documento] ${m.documentMessage.fileName || ''}`.trim();
-    if (m.stickerMessage) return '[Figurinha]';
-    if (m.locationMessage || m.liveLocationMessage) return '[Localização]';
-    if (m.contactMessage) return `[Contato] ${m.contactMessage.displayName || ''}`.trim();
-    return '';
-}
-
-function normalizeMessageTimestamp(rawTs, fallbackTs = 0) {
-    let ts = rawTs;
-    if (ts && typeof ts === 'object' && typeof ts.low === 'number') {
-        ts = ts.low;
-    }
-    ts = Number(ts) || Number(fallbackTs) || 0;
-    if (ts > 10000000000) {
-        ts = Math.floor(ts / 1000);
-    }
-    return ts;
-}
-
 router.get('/:sessionId/chats', requireConnection, (req, res) => {
     const store = whatsapp.getStore(req.params.sessionId);
     const chats = Object.values(store.chats || {}).map((chat) => {
@@ -1116,19 +941,6 @@ router.get('/:sessionId/contacts', requireConnection, (req, res) => {
         }
 
         let contacts = Array.from(uniqueContactsMap.values());
-
-        const matchPhone = (contactNum, searchNum) => {
-            if (!contactNum || !searchNum) return false;
-            const cClean = String(contactNum).replace(/[^0-9]/g, '');
-            const sClean = String(searchNum).replace(/[^0-9]/g, '');
-            if (!cClean || !sClean) return false;
-            if (cClean === sClean) return true;
-            if (cClean.includes(sClean)) return true;
-            if (cClean.length >= 8 && sClean.length >= 8) {
-                return cClean.slice(-8) === sClean.slice(-8);
-            }
-            return false;
-        };
 
         if (number) {
             contacts = contacts.filter(c => matchPhone(c.number, number));
