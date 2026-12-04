@@ -6,12 +6,14 @@ const {
     makeCacheableSignalKeyStore,
     isJidBroadcast,
     isJidNewsletter,
+    jidNormalizedUser,
     ALL_WA_PATCH_NAMES
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const axios = require('axios');
 const { useSQLiteAuthState, deleteSQLiteSession, listSavedSessionIds } = require('./sqliteAuthState');
 const globalDirectory = require('./globalDirectory');
@@ -20,6 +22,59 @@ const BASE_DIR = path.join(__dirname, '..');
 const GROUP_CACHE_TTL_MS = 5 * 60 * 1000;
 const STORE_SAVE_DEBOUNCE_MS = 30000;
 const MAX_MESSAGES_PER_CHAT = 50;
+const MAX_STATUS_MESSAGES = 300;
+const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
+const RECONNECT_BASE_DELAY_MS = 3000;
+const RECONNECT_MAX_DELAY_MS = 5 * 60 * 1000;
+const RECONNECT_STABLE_MS = 60 * 1000;
+const RECONNECT_MAX_ATTEMPTS = Number(process.env.RECONNECT_MAX_ATTEMPTS) || 8;
+const WA_VERSION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+const waLogger = pino({ level: process.env.WA_LOG_LEVEL || 'error' });
+
+let cachedWaVersion = null;
+
+/**
+ * Busca e faz cache da versão mais recente do Baileys/WA Web no processo.
+ */
+async function getCachedBaileysVersion() {
+    if (cachedWaVersion && (Date.now() - cachedWaVersion.fetchedAt) < WA_VERSION_CACHE_TTL_MS) {
+        return cachedWaVersion;
+    }
+    try {
+        const result = await fetchLatestBaileysVersion();
+        cachedWaVersion = { ...result, fetchedAt: Date.now() };
+        return cachedWaVersion;
+    } catch (err) {
+        if (cachedWaVersion) {
+            console.warn(`[WA] Falha ao buscar versão mais recente (${err.message}); usando cache v${cachedWaVersion.version.join('.')}.`);
+            return cachedWaVersion;
+        }
+        throw err;
+    }
+}
+
+/**
+ * Converte um statusCode numérico do DisconnectReason no nome legível do enum.
+ */
+function getDisconnectReasonName(statusCode) {
+    if (statusCode === undefined || statusCode === null) return 'unknown';
+    const key = Object.keys(DisconnectReason).find(
+        (k) => Number.isNaN(Number(k)) && DisconnectReason[k] === statusCode
+    );
+    return key || 'unknown';
+}
+
+/**
+ * Calcula o atraso de reconexão com backoff exponencial (teto 5min) e jitter de ±20%.
+ */
+function computeReconnectDelayMs(attempt) {
+    const base = Math.min(
+        RECONNECT_BASE_DELAY_MS * Math.pow(2, Math.max(0, attempt - 1)),
+        RECONNECT_MAX_DELAY_MS
+    );
+    return Math.round(base * (0.8 + Math.random() * 0.4));
+}
 
 // Estrutura global para guardar múltiplas sessões
 const sessions = {};
@@ -32,9 +87,49 @@ const deliveredMessageIds = new Set();
 const WEBHOOKS_FILE = path.join(BASE_DIR, 'webhooks.json');
 const SESSION_SETTINGS_FILE = path.join(BASE_DIR, 'session_settings.json');
 
+function isStatusJid(jid) {
+    return jid === 'status@broadcast';
+}
+
 function isIgnoredJid(jid) {
     if (!jid) return false;
-    return isJidBroadcast(jid) || isJidNewsletter(jid) || jid === 'status@broadcast';
+    return isJidBroadcast(jid) || isJidNewsletter(jid) || isStatusJid(jid);
+}
+
+function shouldIgnoreSocketJid(jid) {
+    if (isStatusJid(jid)) return false;
+    return isIgnoredJid(jid);
+}
+
+/**
+ * Workaround para Baileys 7.0.0-rc14 (issue #2858 / PRs #2866 e #2883).
+ *
+ * Desde o fim de 2026 o WhatsApp entrega statuses de contatos como stanza de topo
+ * `<status ...>` (em vez de `<message from="status@broadcast">`). O Baileys rc14 não
+ * registra handler para `CB:status`, então a stanza nunca é confirmada. Efeitos:
+ *   - ~50 min após conectar, o servidor encerra o stream com
+ *     `<stream:error><ack class="status" .../></stream:error>` -> badSession (500);
+ *   - enquanto o status está pendente, o servidor RETÉM mensagens de entrada, ou seja,
+ *     a sessão fica "aberta" mas para de receber (sintoma típico em contas pessoais).
+ *
+ * O ack simples (sem decodificar o status) é o mesmo caminho adotado pelo whatsmeow e
+ * pelas correções upstream. Se a versão instalada do Baileys já tratar `CB:status`,
+ * não registramos nada para evitar ack duplicado.
+ */
+function installStatusStanzaAck(sock, sessionId) {
+    const ws = sock?.ws;
+    if (!ws || typeof ws.on !== 'function') return;
+    if (typeof sock.sendMessageAck !== 'function') return;
+    if (ws.listenerCount('CB:status') > 0) return;
+
+    ws.on('CB:status', (node) => {
+        Promise.resolve()
+            .then(() => sock.sendMessageAck(node))
+            .catch((err) => {
+                console.error(`[${sessionId}] Falha ao enviar ack de <status>:`, err?.message || err);
+            });
+    });
+    console.log(`[${sessionId}] Workaround ativo: ack de stanzas <status> (Baileys #2858).`);
 }
 
 function getCachedGroup(sessionId, jid) {
@@ -106,12 +201,32 @@ function saveWebhooks(data) {
 }
 
 function getWebhook(sessionId) {
-    return getWebhooks()[sessionId] || null;
+    const entry = getWebhooks()[sessionId];
+    // Suporta tanto string quanto objeto { url, secret }
+    const url = entry && typeof entry === 'object' ? entry.url : entry;
+    if (url) return url;
+
+    // Fallback padrão: usado apenas quando a sessão não tem webhook próprio
+    // e a função está explicitamente ativada via env.
+    const fallbackEnabled = String(process.env.WEBHOOK_FALLBACK_ENABLED || '').toLowerCase() === 'true';
+    const fallbackUrl = process.env.WEBHOOK_FALLBACK_URL || process.env.WEBHOOK_URL;
+    if (fallbackEnabled && fallbackUrl) return fallbackUrl;
+
+    return null;
 }
 
-function setWebhook(sessionId, url) {
+function setWebhook(sessionId, url, secret, options = {}) {
     const data = getWebhooks();
-    data[sessionId] = url;
+    if (secret) {
+        data[sessionId] = {
+            url,
+            secret,
+            signMode: options.signMode || 'simple',
+            secretHeader: options.secretHeader
+        };
+    } else {
+        data[sessionId] = url;
+    }
     saveWebhooks(data);
 }
 
@@ -179,17 +294,60 @@ function setButtonSettings(sessionId, { mode, fallbackTimeoutMs }) {
     return getButtonSettings(sessionId);
 }
 
+// Secret do webhook por sessão: retorna { secret, mode } ou null se não cadastrado.
+// O secret pode ser persistido em webhooks.json como { url, secret } ou espelhando
+// o env global. Se não houver secret cadastrado, o webhook roda sem assinatura (como hoje).
+function getWebhookSecret(sessionId) {
+    const data = getWebhooks();
+    const entry = data[sessionId];
+    if (entry && typeof entry === 'object' && entry.secret) {
+        return {
+            secret: entry.secret,
+            mode: entry.signMode || entry.secretMode || 'simple',
+            header: entry.secretHeader || process.env.WEBHOOK_SECRET_HEADER || 'x-webhook-secret'
+        };
+    }
+    if (getWebhook(sessionId)) {
+        const envSecret = process.env.WEBHOOK_SECRET;
+        if (envSecret) {
+            return {
+                secret: envSecret,
+                mode: process.env.WEBHOOK_SECRET_MODE || 'simple',
+                header: process.env.WEBHOOK_SECRET_HEADER || 'x-webhook-secret'
+            };
+        }
+    }
+    return null;
+}
+
+// Gera os headers de autenticação/assinatura do webhook.
+// mode 'simple': envia o secret literal (padrão Evolution API).
+// mode 'hmac':   envia HMAC-SHA256 do corpo (hex) + o corpo assinado.
+function buildWebhookHeaders(secretInfo, body) {
+    if (!secretInfo || !secretInfo.secret) return {};
+    const header = (secretInfo.header || 'x-webhook-secret').toLowerCase();
+    if (secretInfo.mode === 'hmac') {
+        const signature = crypto.createHmac('sha256', secretInfo.secret).update(body).digest('hex');
+        return { [header]: signature };
+    }
+    return { [header]: secretInfo.secret };
+}
+
 // Função auxiliar para disparar os Webhooks com timeout e retry automático
 async function sendWebhook(sessionId, event, data) {
     const url = getWebhook(sessionId);
     if (!url) return;
+
+    const secretInfo = getWebhookSecret(sessionId);
+    const payload = JSON.stringify({ sessionId, event, data });
+    const headers = { 'Content-Type': 'application/json', ...buildWebhookHeaders(secretInfo, payload) };
 
     const retryDelays = [1500, 3000];
     const maxAttempts = retryDelays.length + 1;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-            await axios.post(url, { sessionId, event, data }, { timeout: 10000 });
+            await axios.post(url, payload, { timeout: 10000, headers });
             console.log(`[${sessionId}] Webhook disparado com sucesso (${event}) para ${url}`);
             return;
         } catch (e) {
@@ -477,6 +635,97 @@ function rememberPushName(store, msg, options = {}) {
     return changed;
 }
 
+function pruneStatuses(store) {
+    if (!store || !Array.isArray(store.statuses)) return;
+    const cutoffSec = Math.floor((Date.now() - STATUS_TTL_MS) / 1000);
+    store.statuses = store.statuses.filter((entry) => !entry.timestamp || entry.timestamp >= cutoffSec);
+    if (store.statuses.length > MAX_STATUS_MESSAGES) {
+        store.statuses = store.statuses.slice(store.statuses.length - MAX_STATUS_MESSAGES);
+    }
+}
+
+function normalizeStatusTimestamp(rawTs) {
+    let ts = rawTs;
+    if (ts && typeof ts === 'object' && typeof ts.low === 'number') {
+        ts = ts.low;
+    }
+    ts = Number(ts) || Math.floor(Date.now() / 1000);
+    if (ts > 10000000000) {
+        ts = Math.floor(ts / 1000);
+    }
+    return ts;
+}
+
+function recordStatusMessage(store, msg) {
+    if (!store || !msg?.key?.id || !isStatusJid(msg.key?.remoteJid)) return false;
+    if (!Array.isArray(store.statuses)) store.statuses = [];
+
+    const content = unwrapBaileysMessageContent(msg.message);
+    if (content?.protocolMessage?.type === 0 && content?.protocolMessage?.key?.id) {
+        const revokedId = content.protocolMessage.key.id;
+        store.statuses = store.statuses.filter((entry) => entry.id !== revokedId);
+        return true;
+    }
+
+    let type = 'unknown';
+    let text = null;
+    let caption = null;
+    let mimetype = null;
+    let backgroundArgb = null;
+    let font = null;
+    let seconds = null;
+
+    if (typeof content.conversation === 'string') {
+        type = 'text';
+        text = content.conversation;
+    } else if (content.extendedTextMessage) {
+        type = 'text';
+        text = content.extendedTextMessage.text || '';
+        backgroundArgb = content.extendedTextMessage.backgroundArgb ?? null;
+        font = content.extendedTextMessage.font ?? null;
+    } else if (content.imageMessage) {
+        type = 'image';
+        caption = content.imageMessage.caption || null;
+        mimetype = content.imageMessage.mimetype || 'image/jpeg';
+    } else if (content.videoMessage) {
+        type = 'video';
+        caption = content.videoMessage.caption || null;
+        mimetype = content.videoMessage.mimetype || 'video/mp4';
+        seconds = content.videoMessage.seconds ?? null;
+    } else if (content.audioMessage) {
+        type = 'audio';
+        mimetype = content.audioMessage.mimetype || 'audio/ogg';
+        seconds = content.audioMessage.seconds ?? null;
+        backgroundArgb = content.audioMessage.backgroundArgb ?? null;
+    }
+
+    const participant = normalizeUserJid(msg.key?.participant || msg.key?.participantAlt || msg.participant || '') || null;
+    const entry = {
+        id: msg.key.id,
+        participant,
+        fromMe: Boolean(msg.key?.fromMe),
+        pushName: msg.pushName || null,
+        timestamp: normalizeStatusTimestamp(msg.messageTimestamp),
+        type,
+        text,
+        caption,
+        mimetype,
+        backgroundArgb,
+        font,
+        seconds,
+        raw: msg
+    };
+
+    const existingIdx = store.statuses.findIndex((item) => item.id === entry.id);
+    if (existingIdx !== -1) {
+        store.statuses[existingIdx] = entry;
+    } else {
+        store.statuses.push(entry);
+    }
+    pruneStatuses(store);
+    return true;
+}
+
 // Inicializa a store (memória local com snapshot leve em SQLite) para uma sessão específica
 function createStore(sessionId, authDb) {
     const snapshot = authDb ? authDb.loadStoreSnapshot() : { chats: {}, contacts: {}, messages: {} };
@@ -496,6 +745,8 @@ function createStore(sessionId, authDb) {
         chats: snapshot.chats || {},
         contacts: snapshot.contacts || {},
         messages: snapshot.messages || {},
+        statuses: [],
+        statusReceipts: {},
         labels: getPersistedLabels(sessionId),
         labelAssocs: {},
         flushSave: () => {
@@ -559,10 +810,39 @@ function createStore(sessionId, authDb) {
             });
 
             ev.on('messages.upsert', async (m) => {
-                sendWebhook(sessionId, 'messages.upsert', m);
+                const allMessages = Array.isArray(m?.messages) ? m.messages : [];
+                const statusMessages = [];
+                const regularMessages = [];
+
+                for (const msg of allMessages) {
+                    try {
+                        const rj = msg?.key?.remoteJid;
+                        const fm = msg?.key?.fromMe;
+                        const txt = msg?.message?.conversation || msg?.message?.extendedTextMessage?.text || Object.keys(msg?.message || {})[0] || '';
+                        console.log(`[${sessionId}][DEBUG-RECV] fromMe=${fm} remoteJid=${rj} pushName=${msg?.pushName || ''} text=${JSON.stringify(txt)}`);
+                    } catch (_) {}
+                    if (isStatusJid(msg?.key?.remoteJid)) {
+                        statusMessages.push(msg);
+                    } else {
+                        regularMessages.push(msg);
+                    }
+                }
+
+                if (statusMessages.length > 0) {
+                    for (const sMsg of statusMessages) {
+                        recordStatusMessage(store, sMsg);
+                    }
+                    sendWebhook(sessionId, 'status.upsert', { type: m.type, messages: statusMessages });
+                }
+
+                if (regularMessages.length === 0) {
+                    return;
+                }
+
+                sendWebhook(sessionId, 'messages.upsert', { ...m, messages: regularMessages });
                 let changed = false;
 
-                for (const msg of (m.messages || [])) {
+                for (const msg of regularMessages) {
                     const jid = msg.key?.remoteJid;
                     if (!jid || isIgnoredJid(jid)) continue;
 
@@ -620,6 +900,30 @@ function createStore(sessionId, authDb) {
                 for (const item of (m || [])) {
                     if (item?.key?.id) {
                         markMessageDelivered(sessionId, item.key.id);
+                    }
+                    if (isStatusJid(item?.key?.remoteJid) && item?.key?.id) {
+                        const msgId = item.key.id;
+                        const userJid = normalizeUserJid(item.receipt?.userJid || item.key?.participant || '') || item.receipt?.userJid || null;
+                        if (userJid) {
+                            if (!store.statusReceipts[msgId]) store.statusReceipts[msgId] = [];
+                            const list = store.statusReceipts[msgId];
+                            const receiptEntry = {
+                                userJid,
+                                receiptTimestamp: item.receipt?.receiptTimestamp ?? null,
+                                readTimestamp: item.receipt?.readTimestamp ?? null
+                            };
+                            const idx = list.findIndex((r) => r.userJid === userJid);
+                            if (idx !== -1) {
+                                list[idx] = {
+                                    userJid,
+                                    receiptTimestamp: receiptEntry.receiptTimestamp ?? list[idx].receiptTimestamp,
+                                    readTimestamp: receiptEntry.readTimestamp ?? list[idx].readTimestamp
+                                };
+                            } else {
+                                list.push(receiptEntry);
+                            }
+                        }
+                        sendWebhook(sessionId, 'status.receipt', item);
                     }
                 }
             });
@@ -760,9 +1064,10 @@ function createStore(sessionId, authDb) {
 }
 
 // Inicializa a conexão de uma sessão
-async function connectToWhatsApp(sessionId) {
+async function connectToWhatsApp(sessionId, options = {}) {
     if (!sessionId) throw new Error('Session ID é obrigatório');
 
+    const isReconnect = Boolean(options?.isReconnect);
     const existing = sessions[sessionId];
     if (existing?.connectionStatus === 'connected') {
         return existing.sock;
@@ -775,6 +1080,10 @@ async function connectToWhatsApp(sessionId) {
         clearTimeout(existing.reconnectTimer);
         existing.reconnectTimer = null;
     }
+    if (existing?.stableTimer) {
+        clearTimeout(existing.stableTimer);
+        existing.stableTimer = null;
+    }
 
     sessions[sessionId] = {
         sock: null,
@@ -784,7 +1093,11 @@ async function connectToWhatsApp(sessionId) {
         qrCodeUrl: null,
         connectionStatus: 'connecting',
         isConnecting: true,
-        reconnectTimer: null
+        reconnectTimer: null,
+        stableTimer: null,
+        reconnectAttempts: isReconnect ? (existing?.reconnectAttempts || 0) : 0,
+        lastDisconnectCode: existing?.lastDisconnectCode ?? null,
+        lastDisconnectReason: existing?.lastDisconnectReason ?? null
     };
 
     try {
@@ -801,7 +1114,7 @@ async function connectToWhatsApp(sessionId) {
 
         const authDb = await useSQLiteAuthState(sessionId, BASE_DIR);
         const { state, saveCreds } = authDb;
-        const { version, isLatest } = await fetchLatestBaileysVersion();
+        const { version, isLatest } = await getCachedBaileysVersion();
 
         console.log(`[${sessionId}] Using WA v${version.join('.')}, isLatest: ${isLatest}`);
 
@@ -811,11 +1124,11 @@ async function connectToWhatsApp(sessionId) {
 
         const sock = makeWASocket({
             version,
-            logger: pino({ level: 'silent' }),
+            logger: waLogger,
             printQRInTerminal: false,
             auth: {
                 creds: state.creds,
-                keys: makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' }))
+                keys: makeCacheableSignalKeyStore(state.keys, waLogger)
             },
             syncFullHistory: false,
             markOnlineOnConnect: false,
@@ -824,7 +1137,7 @@ async function connectToWhatsApp(sessionId) {
             retryRequestDelayMs: 350,
             maxMsgRetryCount: 4,
             browser: ['Baileys API (Ubuntu)', 'Chrome', '10.0'],
-            shouldIgnoreJid: (jid) => isIgnoredJid(jid),
+            shouldIgnoreJid: (jid) => shouldIgnoreSocketJid(jid),
             cachedGroupMetadata: async (jid) => getCachedGroup(sessionId, jid),
             getMessage: async (key) => {
                 const currentStore = sessions[sessionId]?.store;
@@ -837,6 +1150,7 @@ async function connectToWhatsApp(sessionId) {
         });
 
         sessions[sessionId].sock = sock;
+        installStatusStanzaAck(sock, sessionId);
         store.bind(sock.ev);
 
         sock.ev.on('creds.update', saveCreds);
@@ -844,7 +1158,7 @@ async function connectToWhatsApp(sessionId) {
         sock.ev.on('connection.update', async (update) => {
             const { connection, lastDisconnect, qr } = update;
             const currentSession = sessions[sessionId];
-            if (!currentSession) return;
+            if (!currentSession || (currentSession.sock && currentSession.sock !== sock)) return;
 
             if (connection || qr) {
                 sendWebhook(sessionId, 'connection.update', update);
@@ -859,21 +1173,37 @@ async function connectToWhatsApp(sessionId) {
 
             if (connection === 'close') {
                 currentSession.isConnecting = false;
+                if (currentSession.stableTimer) {
+                    clearTimeout(currentSession.stableTimer);
+                    currentSession.stableTimer = null;
+                }
+
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
+                const reasonName = getDisconnectReasonName(statusCode);
+                const errorMsg = lastDisconnect?.error?.message || '-';
+                currentSession.lastDisconnectCode = statusCode ?? null;
+                currentSession.lastDisconnectReason = reasonName;
+
                 const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-                console.log(`[${sessionId}] Conexão fechada. Reconectar:`, shouldReconnect);
+                console.log(`[${new Date().toISOString()}] [${sessionId}] Conexão fechada. statusCode=${statusCode ?? 'none'} (${reasonName}) msg=${errorMsg} reconectar=${shouldReconnect} tentativas=${currentSession.reconnectAttempts}`);
 
                 if (shouldReconnect) {
-                    currentSession.connectionStatus = 'reconnecting';
-                    if (!currentSession.reconnectTimer) {
+                    currentSession.reconnectAttempts = (currentSession.reconnectAttempts || 0) + 1;
+                    if (currentSession.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {
+                        currentSession.connectionStatus = 'paused';
+                        console.error(`[${new Date().toISOString()}] [${sessionId}] Reconexão pausada após ${RECONNECT_MAX_ATTEMPTS} tentativas consecutivas sem estabilidade (último motivo: ${statusCode ?? 'none'} ${reasonName}). Chame /api/${sessionId}/start para retomar.`);
+                    } else if (!currentSession.reconnectTimer) {
+                        const delayMs = computeReconnectDelayMs(currentSession.reconnectAttempts);
+                        currentSession.connectionStatus = 'reconnecting';
+                        console.log(`[${new Date().toISOString()}] [${sessionId}] Agendando reconexão #${currentSession.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS} em ${delayMs}ms...`);
                         currentSession.reconnectTimer = setTimeout(() => {
                             if (sessions[sessionId]) {
                                 sessions[sessionId].reconnectTimer = null;
                             }
-                            connectToWhatsApp(sessionId).catch((err) => {
+                            connectToWhatsApp(sessionId, { isReconnect: true }).catch((err) => {
                                 console.error(`[${sessionId}] Falha na reconexão automática:`, err.message);
                             });
-                        }, 3000);
+                        }, delayMs);
                     }
                 } else {
                     console.log(`[${sessionId}] Dispositivo deslogado pelo WhatsApp. Limpando credenciais...`);
@@ -884,6 +1214,15 @@ async function connectToWhatsApp(sessionId) {
                 console.log(`[${sessionId}] Conexão estabelecida com sucesso!`);
                 currentSession.connectionStatus = 'connected';
                 currentSession.qrCodeUrl = null;
+                if (currentSession.stableTimer) {
+                    clearTimeout(currentSession.stableTimer);
+                }
+                currentSession.stableTimer = setTimeout(() => {
+                    if (sessions[sessionId]?.sock === sock && sessions[sessionId]?.connectionStatus === 'connected') {
+                        sessions[sessionId].reconnectAttempts = 0;
+                        sessions[sessionId].stableTimer = null;
+                    }
+                }, RECONNECT_STABLE_MS);
                 if (getOnlineStatus(sessionId)) {
                     try {
                         await sock.sendPresenceUpdate('available');
@@ -952,7 +1291,9 @@ function getAllSessions() {
             phone: me?.id ? me.id.split(':')[0].split('@')[0] : null,
             platform: creds?.platform || null,
             webhookUrl: webhooks[id] || null,
-            buttonMode: btnSettings.mode
+            buttonMode: btnSettings.mode,
+            reconnectAttempts: sess?.reconnectAttempts || 0,
+            lastDisconnectReason: sess?.lastDisconnectReason || null
         });
     }
     return list;
@@ -1037,6 +1378,25 @@ function findChatMessagesByPhone(sessionId, phoneOrJid) {
     return collected;
 }
 
+function findMessageById(sessionId, messageId) {
+    const store = getStore(sessionId);
+    if (!store || !store.messages || !messageId) {
+        return null;
+    }
+
+    for (const jid in store.messages) {
+        const found = (store.messages[jid] || []).find(m => m.key?.id === messageId);
+        if (found) return found;
+    }
+
+    if (Array.isArray(store.statuses)) {
+        const statusEntry = store.statuses.find(s => s.id === messageId);
+        if (statusEntry?.raw) return statusEntry.raw;
+    }
+
+    return null;
+}
+
 function getMessageMetadata(sessionId, messageId) {
     const store = getStore(sessionId);
     if (!store || !store.messages || !messageId) {
@@ -1047,6 +1407,11 @@ function getMessageMetadata(sessionId, messageId) {
     for (const jid in store.messages) {
         targetMsg = (store.messages[jid] || []).find(m => m.key?.id === messageId);
         if (targetMsg) break;
+    }
+
+    if (!targetMsg && Array.isArray(store.statuses)) {
+        const statusEntry = store.statuses.find(s => s.id === messageId);
+        if (statusEntry?.raw) targetMsg = statusEntry.raw;
     }
 
     if (!targetMsg || !targetMsg.message) {
@@ -1099,6 +1464,11 @@ async function downloadMedia(sessionId, messageId) {
         if (msg) break;
     }
 
+    if (!msg && Array.isArray(store.statuses)) {
+        const statusEntry = store.statuses.find(s => s.id === messageId);
+        if (statusEntry?.raw) msg = statusEntry.raw;
+    }
+
     if (!msg) throw new Error('Mensagem não encontrada na memória (pode ter expirado).');
 
     const buffer = await downloadMediaMessage(
@@ -1122,6 +1492,10 @@ async function resetSession(sessionId) {
     if (sess?.reconnectTimer) {
         clearTimeout(sess.reconnectTimer);
         sess.reconnectTimer = null;
+    }
+    if (sess?.stableTimer) {
+        clearTimeout(sess.stableTimer);
+        sess.stableTimer = null;
     }
     if (sess?.store?.flushSave) {
         sess.store.flushSave();
@@ -1153,6 +1527,10 @@ function gracefulShutdown(signal) {
             if (sess.reconnectTimer) {
                 clearTimeout(sess.reconnectTimer);
                 sess.reconnectTimer = null;
+            }
+            if (sess.stableTimer) {
+                clearTimeout(sess.stableTimer);
+                sess.stableTimer = null;
             }
             if (sess.store?.flushSave) {
                 sess.store.flushSave();
@@ -1439,12 +1817,368 @@ async function saveContactToWhatsApp(sessionId, { phone, name } = {}) {
     return { success: true, jid, name: cleanName };
 }
 
+// ==========================================
+// STATUS / STORIES (status@broadcast, Recado e Privacidade)
+// ==========================================
+
+function normalizeStatusTargetJid(value) {
+    if (!value || typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (trimmed.includes('@s.whatsapp.net') || trimmed.includes('@lid')) {
+        return normalizeUserJid(trimmed);
+    }
+    const clean = trimmed.replace(/@.*/g, '').replace(/\D/g, '');
+    if (!clean) return null;
+    return `${clean}@s.whatsapp.net`;
+}
+
+function resolveStatusJidList(sessionId, { statusJidList, allContacts = false } = {}) {
+    const sock = getSocket(sessionId);
+    const store = getStore(sessionId);
+    const jids = new Set();
+
+    const meJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
+    if (meJid) jids.add(meJid);
+
+    const hasExplicitList = Array.isArray(statusJidList) && statusJidList.length > 0;
+    if (hasExplicitList) {
+        for (const item of statusJidList) {
+            const normalized = normalizeStatusTargetJid(String(item || ''));
+            if (normalized) jids.add(normalized);
+        }
+    }
+
+    if (allContacts || !hasExplicitList) {
+        if (store?.contacts) {
+            for (const c of Object.values(store.contacts)) {
+                const candidate = c?.id;
+                if (candidate && candidate.endsWith('@s.whatsapp.net') && !isIgnoredJid(candidate)) {
+                    jids.add(normalizeUserJid(candidate));
+                }
+            }
+        }
+        if (store?.chats) {
+            for (const ch of Object.values(store.chats)) {
+                const candidate = ch?.id;
+                if (candidate && candidate.endsWith('@s.whatsapp.net') && !isIgnoredJid(candidate)) {
+                    jids.add(normalizeUserJid(candidate));
+                }
+            }
+        }
+    }
+
+    return Array.from(jids).filter(Boolean);
+}
+
+async function sendTextStatus(sessionId, { text, backgroundColor, font, statusJidList, allContacts } = {}) {
+    if (!text || String(text).trim() === '') {
+        throw new Error('O parâmetro "text" é obrigatório.');
+    }
+
+    const sock = getSocket(sessionId);
+    const store = getStore(sessionId);
+    const recipients = resolveStatusJidList(sessionId, { statusJidList, allContacts });
+
+    const result = await sock.sendMessage(
+        'status@broadcast',
+        { text: String(text) },
+        {
+            backgroundColor: backgroundColor || '#315575',
+            font: font !== undefined && font !== null ? Number(font) : 0,
+            statusJidList: recipients,
+            broadcast: true
+        }
+    );
+
+    if (store && result) {
+        recordStatusMessage(store, result);
+    }
+
+    return {
+        success: true,
+        messageId: result?.key?.id || null,
+        recipientsCount: recipients.length,
+        result
+    };
+}
+
+async function sendMediaStatus(sessionId, { type, buffer, mimetype, caption, backgroundColor, statusJidList, allContacts } = {}) {
+    const cleanType = String(type || '').toLowerCase();
+    if (!['image', 'video', 'audio'].includes(cleanType)) {
+        throw new Error('Tipo de mídia inválido para status. Use "image", "video" ou "audio".');
+    }
+    if (!buffer || !Buffer.isBuffer(buffer)) {
+        throw new Error('Conteúdo de mídia (buffer) é obrigatório.');
+    }
+
+    const sock = getSocket(sessionId);
+    const store = getStore(sessionId);
+    const recipients = resolveStatusJidList(sessionId, { statusJidList, allContacts });
+
+    const payload = {};
+    if (cleanType === 'image') {
+        payload.image = buffer;
+        if (caption) payload.caption = String(caption);
+        if (mimetype) payload.mimetype = mimetype;
+    } else if (cleanType === 'video') {
+        payload.video = buffer;
+        if (caption) payload.caption = String(caption);
+        if (mimetype) payload.mimetype = mimetype;
+    } else {
+        payload.audio = buffer;
+        payload.ptt = true;
+        payload.mimetype = mimetype || 'audio/ogg; codecs=opus';
+    }
+
+    const options = {
+        statusJidList: recipients,
+        broadcast: true
+    };
+    if (backgroundColor) {
+        options.backgroundColor = backgroundColor;
+    }
+
+    const result = await sock.sendMessage('status@broadcast', payload, options);
+    if (store && result) {
+        recordStatusMessage(store, result);
+    }
+
+    return {
+        success: true,
+        messageId: result?.key?.id || null,
+        recipientsCount: recipients.length,
+        result
+    };
+}
+
+async function deleteStatus(sessionId, { messageId, statusJidList, allContacts } = {}) {
+    if (!messageId) {
+        throw new Error('O parâmetro "messageId" é obrigatório.');
+    }
+    const sock = getSocket(sessionId);
+    const store = getStore(sessionId);
+    const recipients = resolveStatusJidList(sessionId, { statusJidList, allContacts });
+    const meJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : undefined;
+
+    const result = await sock.sendMessage(
+        'status@broadcast',
+        {
+            delete: {
+                remoteJid: 'status@broadcast',
+                fromMe: true,
+                id: String(messageId),
+                participant: meJid
+            }
+        },
+        { statusJidList: recipients }
+    );
+
+    if (store && Array.isArray(store.statuses)) {
+        store.statuses = store.statuses.filter((s) => s.id !== String(messageId));
+    }
+
+    return {
+        success: true,
+        deletedMessageId: String(messageId),
+        result
+    };
+}
+
+function listStatuses(sessionId, { participant, fromMe, limit = 50 } = {}) {
+    const store = getStore(sessionId);
+    if (!store) {
+        throw new Error(`Sessão ${sessionId} não encontrada`);
+    }
+
+    pruneStatuses(store);
+    let items = Array.isArray(store.statuses) ? [...store.statuses] : [];
+
+    if (participant) {
+        const cleanFilter = String(participant).replace(/@.*/g, '').replace(/\D/g, '');
+        items = items.filter((item) => {
+            if (!item.participant) return false;
+            if (item.participant === participant) return true;
+            const itemClean = item.participant.replace(/@.*/g, '').replace(/\D/g, '');
+            return Boolean(cleanFilter && itemClean && itemClean === cleanFilter);
+        });
+    }
+
+    if (fromMe !== undefined && fromMe !== null && fromMe !== '') {
+        const wantFromMe = fromMe === true || fromMe === 'true' || fromMe === '1' || fromMe === 1;
+        items = items.filter((item) => Boolean(item.fromMe) === wantFromMe);
+    }
+
+    items.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+
+    const maxItems = Math.max(1, Math.min(300, Number(limit) || 50));
+    const sliced = items.slice(0, maxItems).map((item) => {
+        const { raw, ...rest } = item;
+        return {
+            ...rest,
+            viewers: Array.isArray(store.statusReceipts?.[item.id]) ? store.statusReceipts[item.id] : []
+        };
+    });
+
+    return {
+        success: true,
+        count: sliced.length,
+        statuses: sliced
+    };
+}
+
+async function readStatus(sessionId, { messageId, participant, keys } = {}) {
+    const sock = getSocket(sessionId);
+    let formattedKeys = [];
+
+    if (Array.isArray(keys) && keys.length > 0) {
+        formattedKeys = keys
+            .filter((k) => k && k.id && k.participant)
+            .map((k) => ({
+                remoteJid: 'status@broadcast',
+                id: String(k.id),
+                participant: normalizeStatusTargetJid(String(k.participant))
+            }))
+            .filter((k) => k.participant);
+    } else if (messageId && participant) {
+        const participantJid = normalizeStatusTargetJid(String(participant));
+        if (!participantJid) {
+            throw new Error('Parâmetro "participant" inválido.');
+        }
+        formattedKeys = [{
+            remoteJid: 'status@broadcast',
+            id: String(messageId),
+            participant: participantJid
+        }];
+    }
+
+    if (formattedKeys.length === 0) {
+        throw new Error('Informe "messageId" e "participant" (ou array "keys").');
+    }
+
+    await sock.readMessages(formattedKeys);
+    return {
+        success: true,
+        readCount: formattedKeys.length,
+        keys: formattedKeys
+    };
+}
+
+async function reactStatus(sessionId, { messageId, participant, emoji } = {}) {
+    if (!messageId || !participant || !emoji) {
+        throw new Error('Parâmetros "messageId", "participant" e "emoji" são obrigatórios.');
+    }
+
+    const sock = getSocket(sessionId);
+    const participantJid = normalizeStatusTargetJid(String(participant));
+    if (!participantJid) {
+        throw new Error('Parâmetro "participant" inválido.');
+    }
+    const meJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
+    const statusJidList = Array.from(new Set([participantJid, meJid].filter(Boolean)));
+
+    const result = await sock.sendMessage(
+        'status@broadcast',
+        {
+            react: {
+                text: String(emoji),
+                key: {
+                    remoteJid: 'status@broadcast',
+                    id: String(messageId),
+                    participant: participantJid,
+                    fromMe: false
+                }
+            }
+        },
+        { statusJidList }
+    );
+
+    return {
+        success: true,
+        result
+    };
+}
+
+async function updateProfileStatus(sessionId, status) {
+    if (status === undefined || status === null) {
+        throw new Error('O parâmetro "status" é obrigatório.');
+    }
+    const sock = getSocket(sessionId);
+    const text = String(status);
+    await sock.updateProfileStatus(text);
+    return {
+        success: true,
+        status: text
+    };
+}
+
+async function fetchProfileStatus(sessionId, phoneOrNumbers) {
+    const sock = getSocket(sessionId);
+    const meJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
+
+    const list = Array.isArray(phoneOrNumbers)
+        ? phoneOrNumbers
+        : (phoneOrNumbers ? [phoneOrNumbers] : (meJid ? [meJid] : []));
+
+    const jids = list
+        .map((item) => normalizeStatusTargetJid(String(item || '')))
+        .filter(Boolean);
+
+    if (jids.length === 0) {
+        throw new Error('Informe um número válido ou conecte a sessão.');
+    }
+
+    const raw = await sock.fetchStatus(...jids);
+    const items = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+    const first = items[0] || {};
+    const statusVal = typeof first?.status === 'object'
+        ? (first.status?.status ?? null)
+        : (first?.status ?? null);
+    const setAtVal = typeof first?.status === 'object'
+        ? (first.status?.setAt ?? first?.setAt ?? null)
+        : (first?.setAt ?? null);
+
+    return {
+        success: true,
+        jid: first?.id || jids[0],
+        status: statusVal,
+        setAt: setAtVal,
+        items,
+        raw
+    };
+}
+
+async function getStatusPrivacy(sessionId) {
+    const sock = getSocket(sessionId);
+    const settings = await sock.fetchPrivacySettings(true);
+    return {
+        success: true,
+        statusPrivacy: settings?.status || null,
+        privacySettings: settings
+    };
+}
+
+async function updateStatusPrivacy(sessionId, value) {
+    const valid = ['all', 'contacts', 'contact_blacklist', 'none'];
+    const cleanValue = String(value || '').trim();
+    if (!valid.includes(cleanValue)) {
+        throw new Error(`Valor inválido para privacidade de status. Use um de: ${valid.join(', ')}`);
+    }
+    const sock = getSocket(sessionId);
+    await sock.updateStatusPrivacy(cleanValue);
+    return {
+        success: true,
+        statusPrivacy: cleanValue
+    };
+}
+
 module.exports = {
     connectToWhatsApp,
     getSocket,
     getStatus,
     getQrCode,
     getStore,
+    findMessageById,
     logout,
     resetSession,
     downloadMedia,
@@ -1452,7 +2186,9 @@ module.exports = {
     getMessageMetadata,
     getAllSessions,
     getSavedSessionIds,
+    getWebhooks,
     getWebhook,
+    getWebhookSecret,
     setWebhook,
     deleteWebhook,
     getOnlineStatus,
@@ -1466,5 +2202,16 @@ module.exports = {
     resolveParticipantIdentity,
     fetchChatHistory,
     saveContactToWhatsApp,
+    resolveStatusJidList,
+    sendTextStatus,
+    sendMediaStatus,
+    deleteStatus,
+    listStatuses,
+    readStatus,
+    reactStatus,
+    updateProfileStatus,
+    fetchProfileStatus,
+    getStatusPrivacy,
+    updateStatusPrivacy,
     globalDirectory
 };

@@ -312,10 +312,63 @@
                 <span class="method-badge DELETE">DELETE</span>
                 <span class="link-label">Excluir etiqueta pelo ID</span>
             </a></div>
+        <div class="nav-category" data-cat="Status / Stories">
+            <div class="nav-category-title">
+                <span>Status / Stories</span>
+                <span class="count-badge">12</span>
+            </div>
+            <a href="#status-send-text" class="nav-link" id="link_status-send-text" data-search="publicar status de texto /api/{sessionid}/status/text post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Publicar Status de texto</span>
+            </a>
+            <a href="#status-send-media" class="nav-link" id="link_status-send-media" data-search="publicar status de mídia /api/{sessionid}/status/media post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Publicar Status de mídia</span>
+            </a>
+            <a href="#status-send-unified" class="nav-link" id="link_status-send-unified" data-search="publicar status unificado /api/{sessionid}/status/send post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Publicar Status unificado</span>
+            </a>
+            <a href="#status-list" class="nav-link" id="link_status-list" data-search="listar status das últimas 24h /api/{sessionid}/status/list get status / stories">
+                <span class="method-badge GET">GET</span>
+                <span class="link-label">Listar Status das últimas 24h</span>
+            </a>
+            <a href="#status-read" class="nav-link" id="link_status-read" data-search="marcar status como visualizado /api/{sessionid}/status/read post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Marcar Status como visualizado</span>
+            </a>
+            <a href="#status-react" class="nav-link" id="link_status-react" data-search="reagir a um status /api/{sessionid}/status/react post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Reagir a um Status</span>
+            </a>
+            <a href="#status-delete" class="nav-link" id="link_status-delete" data-search="apagar status publicado /api/{sessionid}/status/delete post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Apagar Status publicado</span>
+            </a>
+            <a href="#status-privacy-get" class="nav-link" id="link_status-privacy-get" data-search="consultar privacidade de status /api/{sessionid}/status/privacy get status / stories">
+                <span class="method-badge GET">GET</span>
+                <span class="link-label">Consultar privacidade de Status</span>
+            </a>
+            <a href="#status-privacy-put" class="nav-link" id="link_status-privacy-put" data-search="atualizar privacidade de status /api/{sessionid}/status/privacy put status / stories">
+                <span class="method-badge PUT">PUT</span>
+                <span class="link-label">Atualizar privacidade de Status</span>
+            </a>
+            <a href="#profile-status-update" class="nav-link" id="link_profile-status-update" data-search="atualizar recado do perfil /api/{sessionid}/profile/status post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Atualizar recado do perfil</span>
+            </a>
+            <a href="#profile-status-fetch" class="nav-link" id="link_profile-status-fetch" data-search="consultar recado do perfil /api/{sessionid}/profile/status/fetch post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Consultar recado do perfil</span>
+            </a>
+            <a href="#evo-send-status" class="nav-link" id="link_evo-send-status" data-search="publicar status (evolution compat) /message/sendstatus/{instance} post status / stories">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Publicar Status (Evolution Compat)</span>
+            </a></div>
         <div class="nav-category" data-cat="Webhooks &amp; Eventos">
             <div class="nav-category-title">
                 <span>Webhooks &amp; Eventos</span>
-                <span class="count-badge">4</span>
+                <span class="count-badge">6</span>
             </div>
             <a href="#find-webhook" class="nav-link" id="link_find-webhook" data-search="consultar webhook configurado /webhook/find/{instance} get webhooks &amp; eventos">
                 <span class="method-badge GET">GET</span>
@@ -332,6 +385,14 @@
             <a href="#sse-emit" class="nav-link" id="link_sse-emit" data-search="emitir evento para clientes sse conectados /api/atendimento-events/emit post webhooks &amp; eventos">
                 <span class="method-badge POST">POST</span>
                 <span class="link-label">Emitir evento para clientes SSE conectados</span>
+            </a>
+            <a href="#webhook-status-upsert" class="nav-link" id="link_webhook-status-upsert" data-search="payload webhook: status.upsert (webhook recebido) event: status.upsert post webhooks &amp; eventos">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Payload Webhook: status.upsert</span>
+            </a>
+            <a href="#webhook-status-receipt" class="nav-link" id="link_webhook-status-receipt" data-search="payload webhook: status.receipt (webhook recebido) event: status.receipt post webhooks &amp; eventos">
+                <span class="method-badge POST">POST</span>
+                <span class="link-label">Payload Webhook: status.receipt</span>
             </a></div></nav>
     </aside>
 
@@ -375,7 +436,7 @@
             </div>
             <div class="rule-card">
                 <h4>5. Webhooks &amp; Retries</h4>
-                <p>Dispara <code>messages.upsert</code>, <code>messages.update</code>, <code>message-receipt.update</code>, <code>connection.update</code>, <code>labels.edit</code> e <code>labels.association</code> com até 3 tentativas automáticas.</p>
+                <p>Dispara <code>messages.upsert</code>, <code>messages.update</code>, <code>message-receipt.update</code>, <code>status.upsert</code>, <code>status.receipt</code>, <code>connection.update</code>, <code>labels.edit</code> e <code>labels.association</code> com até 3 tentativas automáticas.</p>
             </div>
         </div>
 
@@ -3253,6 +3314,771 @@ const result = await response.json();</code></pre></div>
                 </div>
             </div>
         </div>
+        <div class="endpoint-card" id="status-send-text" data-search="publicar status de texto /api/{sessionid}/status/text post status / stories" data-path="/api/{sessionId}/status/text" data-method="POST" data-body='{&quot;text&quot;:&quot;Novidades no sistema!&quot;,&quot;backgroundColor&quot;:&quot;#315575&quot;,&quot;font&quot;:1,&quot;allContacts&quot;:true}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/text</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Publicar Status de texto</h3>
+                <p class="endpoint-desc">Publica um Status de texto em status@broadcast com cor de fundo e fonte configuráveis.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-send-text_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-text_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-text_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-send-text')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-send-text_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/text&quot; \
+  -d &#039;{
+  &quot;text&quot;: &quot;Novidades no sistema!&quot;,
+  &quot;backgroundColor&quot;: &quot;#315575&quot;,
+  &quot;font&quot;: 1,
+  &quot;allContacts&quot;: true
+}&#039;</code></pre></div>
+                    <div id="status-send-text_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/text&quot;, [
+    &quot;text&quot; =&gt; &quot;Novidades no sistema!&quot;,
+    &quot;backgroundColor&quot; =&gt; &quot;#315575&quot;,
+    &quot;font&quot; =&gt; 1,
+    &quot;allContacts&quot; =&gt; true,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-send-text_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/text&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;text&quot;: &quot;Novidades no sistema!&quot;,
+      &quot;backgroundColor&quot;: &quot;#315575&quot;,
+      &quot;font&quot;: 1,
+      &quot;allContacts&quot;: true
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;messageId&quot;: &quot;3EB0STATUS123&quot;,
+  &quot;recipientsCount&quot;: 142
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-send-media" data-search="publicar status de mídia /api/{sessionid}/status/media post status / stories" data-path="/api/{sessionId}/status/media" data-method="POST" data-body='{&quot;type&quot;:&quot;image&quot;,&quot;url&quot;:&quot;https://meusite.com/banner.jpg&quot;,&quot;caption&quot;:&quot;Confira as novidades!&quot;,&quot;allContacts&quot;:true}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/media</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Publicar Status de mídia</h3>
+                <p class="endpoint-desc">Publica imagem, vídeo ou áudio PTT em status@broadcast via multipart (file), url ou base64.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-send-media_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-media_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-media_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-send-media')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-send-media_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/media&quot; \
+  -d &#039;{
+  &quot;type&quot;: &quot;image&quot;,
+  &quot;url&quot;: &quot;https://meusite.com/banner.jpg&quot;,
+  &quot;caption&quot;: &quot;Confira as novidades!&quot;,
+  &quot;allContacts&quot;: true
+}&#039;</code></pre></div>
+                    <div id="status-send-media_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/media&quot;, [
+    &quot;type&quot; =&gt; &quot;image&quot;,
+    &quot;url&quot; =&gt; &quot;https://meusite.com/banner.jpg&quot;,
+    &quot;caption&quot; =&gt; &quot;Confira as novidades!&quot;,
+    &quot;allContacts&quot; =&gt; true,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-send-media_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/media&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;type&quot;: &quot;image&quot;,
+      &quot;url&quot;: &quot;https://meusite.com/banner.jpg&quot;,
+      &quot;caption&quot;: &quot;Confira as novidades!&quot;,
+      &quot;allContacts&quot;: true
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;messageId&quot;: &quot;3EB0STATUSMEDIA123&quot;,
+  &quot;recipientsCount&quot;: 142
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-send-unified" data-search="publicar status unificado /api/{sessionid}/status/send post status / stories" data-path="/api/{sessionId}/status/send" data-method="POST" data-body='{&quot;type&quot;:&quot;text&quot;,&quot;text&quot;:&quot;Aviso importante!&quot;,&quot;backgroundColor&quot;:&quot;#112233&quot;,&quot;font&quot;:2,&quot;allContacts&quot;:true}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/send</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Publicar Status unificado</h3>
+                <p class="endpoint-desc">Endpoint único para publicar Status de texto, imagem, vídeo ou áudio.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-send-unified_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-unified_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-send-unified_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-send-unified')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-send-unified_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/send&quot; \
+  -d &#039;{
+  &quot;type&quot;: &quot;text&quot;,
+  &quot;text&quot;: &quot;Aviso importante!&quot;,
+  &quot;backgroundColor&quot;: &quot;#112233&quot;,
+  &quot;font&quot;: 2,
+  &quot;allContacts&quot;: true
+}&#039;</code></pre></div>
+                    <div id="status-send-unified_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/send&quot;, [
+    &quot;type&quot; =&gt; &quot;text&quot;,
+    &quot;text&quot; =&gt; &quot;Aviso importante!&quot;,
+    &quot;backgroundColor&quot; =&gt; &quot;#112233&quot;,
+    &quot;font&quot; =&gt; 2,
+    &quot;allContacts&quot; =&gt; true,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-send-unified_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/send&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;type&quot;: &quot;text&quot;,
+      &quot;text&quot;: &quot;Aviso importante!&quot;,
+      &quot;backgroundColor&quot;: &quot;#112233&quot;,
+      &quot;font&quot;: 2,
+      &quot;allContacts&quot;: true
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;messageId&quot;: &quot;3EB0STATUS456&quot;,
+  &quot;recipientsCount&quot;: 142
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-list" data-search="listar status das últimas 24h /api/{sessionid}/status/list get status / stories" data-path="/api/{sessionId}/status/list" data-method="GET" data-body=''>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge GET">GET</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/list</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Listar Status das últimas 24h</h3>
+                <p class="endpoint-desc">Lista os Status armazenados em memória (últimas 24h) com viewers/recibos de visualização.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr><tr><td><span class="param-name">?participant</span></td><td><span class="badge-type query">QUERY</span></td><td>Filtra por número ou JID</td></tr><tr><td><span class="param-name">?fromMe</span></td><td><span class="badge-type query">QUERY</span></td><td>true ou false</td></tr><tr><td><span class="param-name">?limit</span></td><td><span class="badge-type query">QUERY</span></td><td>Máximo de itens (padrão 50)</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-list_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-list_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-list_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-list')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-list_curl" class="tab-content"><pre><code class="code-curl">curl -X GET &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/list&quot;</code></pre></div>
+                    <div id="status-list_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;get(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/list&quot;);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-list_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/list&quot;, {
+  method: &quot;GET&quot;,
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;count&quot;: 1,
+  &quot;statuses&quot;: [
+    {
+      &quot;id&quot;: &quot;3EB0A1B2C3D4&quot;,
+      &quot;participant&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+      &quot;fromMe&quot;: false,
+      &quot;pushName&quot;: &quot;João Silva&quot;,
+      &quot;timestamp&quot;: 1764179714,
+      &quot;type&quot;: &quot;text&quot;,
+      &quot;text&quot;: &quot;Promoção hoje!&quot;,
+      &quot;viewers&quot;: []
+    }
+  ]
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-read" data-search="marcar status como visualizado /api/{sessionid}/status/read post status / stories" data-path="/api/{sessionId}/status/read" data-method="POST" data-body='{&quot;messageId&quot;:&quot;3EB0A1B2C3D4&quot;,&quot;participant&quot;:&quot;5561991748140&quot;}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/read</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Marcar Status como visualizado</h3>
+                <p class="endpoint-desc">Envia recibo de leitura para um Status recebido em status@broadcast.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-read_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-read_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-read_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-read')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-read_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/read&quot; \
+  -d &#039;{
+  &quot;messageId&quot;: &quot;3EB0A1B2C3D4&quot;,
+  &quot;participant&quot;: &quot;5561991748140&quot;
+}&#039;</code></pre></div>
+                    <div id="status-read_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/read&quot;, [
+    &quot;messageId&quot; =&gt; &quot;3EB0A1B2C3D4&quot;,
+    &quot;participant&quot; =&gt; &quot;5561991748140&quot;,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-read_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/read&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;messageId&quot;: &quot;3EB0A1B2C3D4&quot;,
+      &quot;participant&quot;: &quot;5561991748140&quot;
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;readCount&quot;: 1
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-react" data-search="reagir a um status /api/{sessionid}/status/react post status / stories" data-path="/api/{sessionId}/status/react" data-method="POST" data-body='{&quot;messageId&quot;:&quot;3EB0A1B2C3D4&quot;,&quot;participant&quot;:&quot;5561991748140&quot;,&quot;emoji&quot;:&quot;🔥&quot;}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/react</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Reagir a um Status</h3>
+                <p class="endpoint-desc">Envia uma reação de emoji para um Status de um contato.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-react_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-react_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-react_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-react')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-react_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/react&quot; \
+  -d &#039;{
+  &quot;messageId&quot;: &quot;3EB0A1B2C3D4&quot;,
+  &quot;participant&quot;: &quot;5561991748140&quot;,
+  &quot;emoji&quot;: &quot;🔥&quot;
+}&#039;</code></pre></div>
+                    <div id="status-react_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/react&quot;, [
+    &quot;messageId&quot; =&gt; &quot;3EB0A1B2C3D4&quot;,
+    &quot;participant&quot; =&gt; &quot;5561991748140&quot;,
+    &quot;emoji&quot; =&gt; &quot;🔥&quot;,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-react_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/react&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;messageId&quot;: &quot;3EB0A1B2C3D4&quot;,
+      &quot;participant&quot;: &quot;5561991748140&quot;,
+      &quot;emoji&quot;: &quot;🔥&quot;
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-delete" data-search="apagar status publicado /api/{sessionid}/status/delete post status / stories" data-path="/api/{sessionId}/status/delete" data-method="POST" data-body='{&quot;messageId&quot;:&quot;3EB0STATUS123&quot;,&quot;allContacts&quot;:true}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/delete</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Apagar Status publicado</h3>
+                <p class="endpoint-desc">Revoga um Status publicado pela própria sessão (também disponível em DELETE /api/{sessionId}/status/{messageId}).</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-delete_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-delete_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-delete_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-delete')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-delete_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/delete&quot; \
+  -d &#039;{
+  &quot;messageId&quot;: &quot;3EB0STATUS123&quot;,
+  &quot;allContacts&quot;: true
+}&#039;</code></pre></div>
+                    <div id="status-delete_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/delete&quot;, [
+    &quot;messageId&quot; =&gt; &quot;3EB0STATUS123&quot;,
+    &quot;allContacts&quot; =&gt; true,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-delete_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/delete&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;messageId&quot;: &quot;3EB0STATUS123&quot;,
+      &quot;allContacts&quot;: true
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;deletedMessageId&quot;: &quot;3EB0STATUS123&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-privacy-get" data-search="consultar privacidade de status /api/{sessionid}/status/privacy get status / stories" data-path="/api/{sessionId}/status/privacy" data-method="GET" data-body=''>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge GET">GET</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/privacy</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Consultar privacidade de Status</h3>
+                <p class="endpoint-desc">Retorna a configuração atual de privacidade de Status da conta.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-privacy-get_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-privacy-get_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-privacy-get_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-privacy-get')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-privacy-get_curl" class="tab-content"><pre><code class="code-curl">curl -X GET &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot;</code></pre></div>
+                    <div id="status-privacy-get_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;get(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot;);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-privacy-get_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot;, {
+  method: &quot;GET&quot;,
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;statusPrivacy&quot;: &quot;contacts&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="status-privacy-put" data-search="atualizar privacidade de status /api/{sessionid}/status/privacy put status / stories" data-path="/api/{sessionId}/status/privacy" data-method="PUT" data-body='{&quot;value&quot;:&quot;contacts&quot;}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge PUT">PUT</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/status/privacy</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Atualizar privacidade de Status</h3>
+                <p class="endpoint-desc">Atualiza quem pode ver seus Status: all, contacts, contact_blacklist ou none.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'status-privacy-put_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-privacy-put_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'status-privacy-put_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('status-privacy-put')">📋 Copiar</button>
+                    </div>
+
+                    <div id="status-privacy-put_curl" class="tab-content"><pre><code class="code-curl">curl -X PUT &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot; \
+  -d &#039;{
+  &quot;value&quot;: &quot;contacts&quot;
+}&#039;</code></pre></div>
+                    <div id="status-privacy-put_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;put(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot;, [
+    &quot;value&quot; =&gt; &quot;contacts&quot;,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="status-privacy-put_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/status/privacy&quot;, {
+  method: &quot;PUT&quot;,
+  body: JSON.stringify({
+      &quot;value&quot;: &quot;contacts&quot;
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;statusPrivacy&quot;: &quot;contacts&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="profile-status-update" data-search="atualizar recado do perfil /api/{sessionid}/profile/status post status / stories" data-path="/api/{sessionId}/profile/status" data-method="POST" data-body='{&quot;status&quot;:&quot;Disponível para atendimento&quot;}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/profile/status</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Atualizar recado do perfil</h3>
+                <p class="endpoint-desc">Atualiza o texto de recado (About) do perfil do WhatsApp da sessão.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'profile-status-update_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'profile-status-update_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'profile-status-update_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('profile-status-update')">📋 Copiar</button>
+                    </div>
+
+                    <div id="profile-status-update_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status&quot; \
+  -d &#039;{
+  &quot;status&quot;: &quot;Disponível para atendimento&quot;
+}&#039;</code></pre></div>
+                    <div id="profile-status-update_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status&quot;, [
+    &quot;status&quot; =&gt; &quot;Disponível para atendimento&quot;,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="profile-status-update_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;status&quot;: &quot;Disponível para atendimento&quot;
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;status&quot;: &quot;Disponível para atendimento&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="profile-status-fetch" data-search="consultar recado do perfil /api/{sessionid}/profile/status/fetch post status / stories" data-path="/api/{sessionId}/profile/status/fetch" data-method="POST" data-body='{&quot;phone&quot;:&quot;5561991748140&quot;}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/api/<span class="inst-var">{sessionId}</span>/profile/status/fetch</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Consultar recado do perfil</h3>
+                <p class="endpoint-desc">Consulta o recado (About) da própria sessão ou de um número informado.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:sessionId</span></td><td><span class="badge-type path">PATH</span></td><td>ID da sessão</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'profile-status-fetch_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'profile-status-fetch_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'profile-status-fetch_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('profile-status-fetch')">📋 Copiar</button>
+                    </div>
+
+                    <div id="profile-status-fetch_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status/fetch&quot; \
+  -d &#039;{
+  &quot;phone&quot;: &quot;5561991748140&quot;
+}&#039;</code></pre></div>
+                    <div id="profile-status-fetch_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status/fetch&quot;, [
+    &quot;phone&quot; =&gt; &quot;5561991748140&quot;,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="profile-status-fetch_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/api/quark_vendas2/profile/status/fetch&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;phone&quot;: &quot;5561991748140&quot;
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;success&quot;: true,
+  &quot;jid&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+  &quot;status&quot;: &quot;Disponível&quot;,
+  &quot;setAt&quot;: &quot;2026-11-26T12:00:00.000Z&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="evo-send-status" data-search="publicar status (evolution compat) /message/sendstatus/{instance} post status / stories" data-path="/message/sendStatus/{instance}" data-method="POST" data-body='{&quot;type&quot;:&quot;text&quot;,&quot;content&quot;:&quot;Novidades!&quot;,&quot;backgroundColor&quot;:&quot;#315575&quot;,&quot;font&quot;:1,&quot;allContacts&quot;:true}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">/message/sendStatus/<span class="inst-var">{instance}</span></span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Evolution Compat</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Publicar Status (Evolution Compat)</h3>
+                <p class="endpoint-desc">Endpoint compatível com Evolution API v2 para envio de Status de texto ou mídia.</p>
+                <div class="params-section">
+                    <div class="params-title">Parâmetros da Requisição</div>
+                    <table class="param-table">
+                        <thead><tr><th>Parâmetro</th><th>Tipo</th><th>Descrição</th></tr></thead>
+                        <tbody><tr><td><span class="param-name">:instance</span></td><td><span class="badge-type path">PATH</span></td><td>Nome da instância</td></tr></tbody></table></div>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'evo-send-status_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'evo-send-status_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'evo-send-status_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('evo-send-status')">📋 Copiar</button>
+                    </div>
+
+                    <div id="evo-send-status_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com/message/sendStatus/quark_vendas2&quot; \
+  -d &#039;{
+  &quot;type&quot;: &quot;text&quot;,
+  &quot;content&quot;: &quot;Novidades!&quot;,
+  &quot;backgroundColor&quot;: &quot;#315575&quot;,
+  &quot;font&quot;: 1,
+  &quot;allContacts&quot;: true
+}&#039;</code></pre></div>
+                    <div id="evo-send-status_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com/message/sendStatus/quark_vendas2&quot;, [
+    &quot;type&quot; =&gt; &quot;text&quot;,
+    &quot;content&quot; =&gt; &quot;Novidades!&quot;,
+    &quot;backgroundColor&quot; =&gt; &quot;#315575&quot;,
+    &quot;font&quot; =&gt; 1,
+    &quot;allContacts&quot; =&gt; true,
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="evo-send-status_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com/message/sendStatus/quark_vendas2&quot;, {
+  method: &quot;POST&quot;,
+  body: JSON.stringify({
+      &quot;type&quot;: &quot;text&quot;,
+      &quot;content&quot;: &quot;Novidades!&quot;,
+      &quot;backgroundColor&quot;: &quot;#315575&quot;,
+      &quot;font&quot;: 1,
+      &quot;allContacts&quot;: true
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;key&quot;: {
+    &quot;remoteJid&quot;: &quot;status@broadcast&quot;,
+    &quot;fromMe&quot;: true,
+    &quot;id&quot;: &quot;3EB0EVOSTATUS&quot;
+  }
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
         <div class="endpoint-card" id="find-webhook" data-search="consultar webhook configurado /webhook/find/{instance} get webhooks &amp; eventos" data-path="/webhook/find/{instance}" data-method="GET" data-body=''>
             <div class="endpoint-header">
                 <div class="endpoint-route">
@@ -3505,6 +4331,210 @@ const result = await response.json();</code></pre></div>
                         <pre><code>{
   &quot;success&quot;: true,
   &quot;clients&quot;: 2
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="webhook-status-upsert" data-search="payload webhook: status.upsert (webhook recebido) event: status.upsert post webhooks &amp; eventos" data-path="(Webhook Recebido) event: status.upsert" data-method="POST" data-body='{&quot;sessionId&quot;:&quot;quark_vendas2&quot;,&quot;event&quot;:&quot;status.upsert&quot;,&quot;data&quot;:{&quot;type&quot;:&quot;notify&quot;,&quot;messages&quot;:[{&quot;key&quot;:{&quot;remoteJid&quot;:&quot;status@broadcast&quot;,&quot;fromMe&quot;:false,&quot;id&quot;:&quot;3EB0A1B2C3D4E5F67890&quot;,&quot;participant&quot;:&quot;5561991748140@s.whatsapp.net&quot;,&quot;participantAlt&quot;:&quot;123456789012345@lid&quot;},&quot;messageTimestamp&quot;:1764179714,&quot;pushName&quot;:&quot;João Silva&quot;,&quot;broadcast&quot;:true,&quot;message&quot;:{&quot;extendedTextMessage&quot;:{&quot;text&quot;:&quot;Promoção relâmpago hoje!&quot;,&quot;backgroundArgb&quot;:4281423221,&quot;font&quot;:1}}}]}}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">(Webhook Recebido) event: status.upsert</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Payload Webhook: status.upsert</h3>
+                <p class="endpoint-desc">Disparado via POST para a URL de webhook da sessão sempre que um Status (texto, mídia ou revogação protocolMessage type=0) chega em status@broadcast. Não é enviado em messages.upsert.</p>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'webhook-status-upsert_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'webhook-status-upsert_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'webhook-status-upsert_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('webhook-status-upsert')">📋 Copiar</button>
+                    </div>
+
+                    <div id="webhook-status-upsert_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.upsert&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;x-webhook-secret: opcional (literal em modo simple ou HMAC-SHA256 hex em modo hmac)&quot; \
+  -d &#039;{
+  &quot;sessionId&quot;: &quot;quark_vendas2&quot;,
+  &quot;event&quot;: &quot;status.upsert&quot;,
+  &quot;data&quot;: {
+    &quot;type&quot;: &quot;notify&quot;,
+    &quot;messages&quot;: [
+      {
+        &quot;key&quot;: {
+          &quot;remoteJid&quot;: &quot;status@broadcast&quot;,
+          &quot;fromMe&quot;: false,
+          &quot;id&quot;: &quot;3EB0A1B2C3D4E5F67890&quot;,
+          &quot;participant&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+          &quot;participantAlt&quot;: &quot;123456789012345@lid&quot;
+        },
+        &quot;messageTimestamp&quot;: 1764179714,
+        &quot;pushName&quot;: &quot;João Silva&quot;,
+        &quot;broadcast&quot;: true,
+        &quot;message&quot;: {
+          &quot;extendedTextMessage&quot;: {
+            &quot;text&quot;: &quot;Promoção relâmpago hoje!&quot;,
+            &quot;backgroundArgb&quot;: 4281423221,
+            &quot;font&quot;: 1
+          }
+        }
+      }
+    ]
+  }
+}&#039;</code></pre></div>
+                    <div id="webhook-status-upsert_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+    &quot;Content-Type&quot; =&gt; &quot;application/json&quot;,
+    &quot;x-webhook-secret&quot; =&gt; &quot;opcional (literal em modo simple ou HMAC-SHA256 hex em modo hmac)&quot;,
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.upsert&quot;, [
+    &quot;sessionId&quot; =&gt; &quot;quark_vendas2&quot;,
+    &quot;event&quot; =&gt; &quot;status.upsert&quot;,
+    &quot;data&quot; =&gt; {&quot;type&quot;:&quot;notify&quot;,&quot;messages&quot;:[{&quot;key&quot;:{&quot;remoteJid&quot;:&quot;status@broadcast&quot;,&quot;fromMe&quot;:false,&quot;id&quot;:&quot;3EB0A1B2C3D4E5F67890&quot;,&quot;participant&quot;:&quot;5561991748140@s.whatsapp.net&quot;,&quot;participantAlt&quot;:&quot;123456789012345@lid&quot;},&quot;messageTimestamp&quot;:1764179714,&quot;pushName&quot;:&quot;João Silva&quot;,&quot;broadcast&quot;:true,&quot;message&quot;:{&quot;extendedTextMessage&quot;:{&quot;text&quot;:&quot;Promoção relâmpago hoje!&quot;,&quot;backgroundArgb&quot;:4281423221,&quot;font&quot;:1}}}]},
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="webhook-status-upsert_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.upsert&quot;, {
+  method: &quot;POST&quot;,
+  headers: {
+      &quot;Content-Type&quot;: &quot;application/json&quot;,
+      &quot;x-webhook-secret&quot;: &quot;opcional (literal em modo simple ou HMAC-SHA256 hex em modo hmac)&quot;
+  },
+  body: JSON.stringify({
+      &quot;sessionId&quot;: &quot;quark_vendas2&quot;,
+      &quot;event&quot;: &quot;status.upsert&quot;,
+      &quot;data&quot;: {
+          &quot;type&quot;: &quot;notify&quot;,
+          &quot;messages&quot;: [
+              {
+                  &quot;key&quot;: {
+                      &quot;remoteJid&quot;: &quot;status@broadcast&quot;,
+                      &quot;fromMe&quot;: false,
+                      &quot;id&quot;: &quot;3EB0A1B2C3D4E5F67890&quot;,
+                      &quot;participant&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+                      &quot;participantAlt&quot;: &quot;123456789012345@lid&quot;
+                  },
+                  &quot;messageTimestamp&quot;: 1764179714,
+                  &quot;pushName&quot;: &quot;João Silva&quot;,
+                  &quot;broadcast&quot;: true,
+                  &quot;message&quot;: {
+                      &quot;extendedTextMessage&quot;: {
+                          &quot;text&quot;: &quot;Promoção relâmpago hoje!&quot;,
+                          &quot;backgroundArgb&quot;: 4281423221,
+                          &quot;font&quot;: 1
+                      }
+                  }
+              }
+          ]
+      }
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;status&quot;: &quot;ok&quot;
+}</code></pre>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="endpoint-card" id="webhook-status-receipt" data-search="payload webhook: status.receipt (webhook recebido) event: status.receipt post webhooks &amp; eventos" data-path="(Webhook Recebido) event: status.receipt" data-method="POST" data-body='{&quot;sessionId&quot;:&quot;quark_vendas2&quot;,&quot;event&quot;:&quot;status.receipt&quot;,&quot;data&quot;:{&quot;key&quot;:{&quot;remoteJid&quot;:&quot;status@broadcast&quot;,&quot;id&quot;:&quot;3EB0MEUSTATUS12345&quot;,&quot;fromMe&quot;:true,&quot;participant&quot;:&quot;5561991748140@s.whatsapp.net&quot;},&quot;receipt&quot;:{&quot;userJid&quot;:&quot;5561991748140@s.whatsapp.net&quot;,&quot;receiptTimestamp&quot;:1764179810,&quot;readTimestamp&quot;:1764179825}}}'>
+            <div class="endpoint-header">
+                <div class="endpoint-route">
+                    <span class="method-badge POST">POST</span>
+                    <span class="path-display">(Webhook Recebido) event: status.receipt</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="tag-badge">Nativo Baileys</span>
+                    <span class="status-pill">200 OK</span>
+                </div>
+            </div>
+
+            <div class="endpoint-body">
+                <h3 class="endpoint-title">Payload Webhook: status.receipt</h3>
+                <p class="endpoint-desc">Disparado via POST quando um contato recebe ou visualiza um Status publicado pela sessão (receiptTimestamp = entregue; readTimestamp = visualizado).</p>
+                <div class="code-box">
+                    <div class="code-header">
+                        <div class="code-tabs">
+                            <button type="button" class="tab-btn active" onclick="switchSnippetTab(this, 'webhook-status-receipt_curl')">cURL</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'webhook-status-receipt_php')">PHP (Laravel)</button>
+                            <button type="button" class="tab-btn" onclick="switchSnippetTab(this, 'webhook-status-receipt_js')">JavaScript</button>
+                        </div>
+                        <button type="button" class="btn-copy" onclick="copyCardSnippet('webhook-status-receipt')">📋 Copiar</button>
+                    </div>
+
+                    <div id="webhook-status-receipt_curl" class="tab-content"><pre><code class="code-curl">curl -X POST &quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.receipt&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;x-webhook-secret: opcional (simple ou hmac)&quot; \
+  -d &#039;{
+  &quot;sessionId&quot;: &quot;quark_vendas2&quot;,
+  &quot;event&quot;: &quot;status.receipt&quot;,
+  &quot;data&quot;: {
+    &quot;key&quot;: {
+      &quot;remoteJid&quot;: &quot;status@broadcast&quot;,
+      &quot;id&quot;: &quot;3EB0MEUSTATUS12345&quot;,
+      &quot;fromMe&quot;: true,
+      &quot;participant&quot;: &quot;5561991748140@s.whatsapp.net&quot;
+    },
+    &quot;receipt&quot;: {
+      &quot;userJid&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+      &quot;receiptTimestamp&quot;: 1764179810,
+      &quot;readTimestamp&quot;: 1764179825
+    }
+  }
+}&#039;</code></pre></div>
+                    <div id="webhook-status-receipt_php" class="tab-content" style="display:none;"><pre><code class="code-php">$response = Http::withHeaders([
+    &quot;Content-Type&quot; =&gt; &quot;application/json&quot;,
+    &quot;x-webhook-secret&quot; =&gt; &quot;opcional (simple ou hmac)&quot;,
+])-&gt;post(&quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.receipt&quot;, [
+    &quot;sessionId&quot; =&gt; &quot;quark_vendas2&quot;,
+    &quot;event&quot; =&gt; &quot;status.receipt&quot;,
+    &quot;data&quot; =&gt; {&quot;key&quot;:{&quot;remoteJid&quot;:&quot;status@broadcast&quot;,&quot;id&quot;:&quot;3EB0MEUSTATUS12345&quot;,&quot;fromMe&quot;:true,&quot;participant&quot;:&quot;5561991748140@s.whatsapp.net&quot;},&quot;receipt&quot;:{&quot;userJid&quot;:&quot;5561991748140@s.whatsapp.net&quot;,&quot;receiptTimestamp&quot;:1764179810,&quot;readTimestamp&quot;:1764179825}},
+]);
+
+$data = $response-&gt;json();</code></pre></div>
+                    <div id="webhook-status-receipt_js" class="tab-content" style="display:none;"><pre><code class="code-js">const response = await fetch(&quot;https://baileys.novo.quarkgps.com(Webhook Recebido) event: status.receipt&quot;, {
+  method: &quot;POST&quot;,
+  headers: {
+      &quot;Content-Type&quot;: &quot;application/json&quot;,
+      &quot;x-webhook-secret&quot;: &quot;opcional (simple ou hmac)&quot;
+  },
+  body: JSON.stringify({
+      &quot;sessionId&quot;: &quot;quark_vendas2&quot;,
+      &quot;event&quot;: &quot;status.receipt&quot;,
+      &quot;data&quot;: {
+          &quot;key&quot;: {
+              &quot;remoteJid&quot;: &quot;status@broadcast&quot;,
+              &quot;id&quot;: &quot;3EB0MEUSTATUS12345&quot;,
+              &quot;fromMe&quot;: true,
+              &quot;participant&quot;: &quot;5561991748140@s.whatsapp.net&quot;
+          },
+          &quot;receipt&quot;: {
+              &quot;userJid&quot;: &quot;5561991748140@s.whatsapp.net&quot;,
+              &quot;receiptTimestamp&quot;: 1764179810,
+              &quot;readTimestamp&quot;: 1764179825
+          }
+      }
+  })
+});
+const result = await response.json();</code></pre></div>
+                </div>
+                <div style="margin-top:1.5rem;">
+                    <div class="params-title">Exemplo de Resposta (JSON):</div>
+                    <div class="code-box" style="margin-top:0.4rem;">
+                        <pre><code>{
+  &quot;status&quot;: &quot;ok&quot;
 }</code></pre>
                     </div>
                 </div>

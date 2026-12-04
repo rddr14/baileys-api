@@ -988,6 +988,250 @@ const endpointsData = [
         }
     },
 
+    // ---------------- STATUS / STORIES ----------------
+    {
+        category: "Status / Stories",
+        id: "status-send-text",
+        method: "POST",
+        path: "/api/{sessionId}/status/text",
+        tag: "Nativo Baileys",
+        summary: "Publicar Status de texto",
+        description: "Publica um Status de texto em status@broadcast com cor de fundo e fonte configuráveis.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            text: "Novidades no sistema!",
+            backgroundColor: "#315575",
+            font: 1,
+            allContacts: true
+        },
+        response: {
+            success: true,
+            messageId: "3EB0STATUS123",
+            recipientsCount: 142
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-send-media",
+        method: "POST",
+        path: "/api/{sessionId}/status/media",
+        tag: "Nativo Baileys",
+        summary: "Publicar Status de mídia",
+        description: "Publica imagem, vídeo ou áudio PTT em status@broadcast via multipart (file), url ou base64.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            type: "image",
+            url: "https://meusite.com/banner.jpg",
+            caption: "Confira as novidades!",
+            allContacts: true
+        },
+        response: {
+            success: true,
+            messageId: "3EB0STATUSMEDIA123",
+            recipientsCount: 142
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-send-unified",
+        method: "POST",
+        path: "/api/{sessionId}/status/send",
+        tag: "Nativo Baileys",
+        summary: "Publicar Status unificado",
+        description: "Endpoint único para publicar Status de texto, imagem, vídeo ou áudio.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            type: "text",
+            text: "Aviso importante!",
+            backgroundColor: "#112233",
+            font: 2,
+            allContacts: true
+        },
+        response: {
+            success: true,
+            messageId: "3EB0STATUS456",
+            recipientsCount: 142
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-list",
+        method: "GET",
+        path: "/api/{sessionId}/status/list",
+        tag: "Nativo Baileys",
+        summary: "Listar Status das últimas 24h",
+        description: "Lista os Status armazenados em memória (últimas 24h) com viewers/recibos de visualização.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        queryParams: [
+            { name: "participant", description: "Filtra por número ou JID" },
+            { name: "fromMe", description: "true ou false" },
+            { name: "limit", description: "Máximo de itens (padrão 50)" }
+        ],
+        body: null,
+        response: {
+            success: true,
+            count: 1,
+            statuses: [
+                {
+                    id: "3EB0A1B2C3D4",
+                    participant: "5561991748140@s.whatsapp.net",
+                    fromMe: false,
+                    pushName: "João Silva",
+                    timestamp: 1764179714,
+                    type: "text",
+                    text: "Promoção hoje!",
+                    viewers: []
+                }
+            ]
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-read",
+        method: "POST",
+        path: "/api/{sessionId}/status/read",
+        tag: "Nativo Baileys",
+        summary: "Marcar Status como visualizado",
+        description: "Envia recibo de leitura para um Status recebido em status@broadcast.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            messageId: "3EB0A1B2C3D4",
+            participant: "5561991748140"
+        },
+        response: {
+            success: true,
+            readCount: 1
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-react",
+        method: "POST",
+        path: "/api/{sessionId}/status/react",
+        tag: "Nativo Baileys",
+        summary: "Reagir a um Status",
+        description: "Envia uma reação de emoji para um Status de um contato.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            messageId: "3EB0A1B2C3D4",
+            participant: "5561991748140",
+            emoji: "🔥"
+        },
+        response: {
+            success: true
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-delete",
+        method: "POST",
+        path: "/api/{sessionId}/status/delete",
+        tag: "Nativo Baileys",
+        summary: "Apagar Status publicado",
+        description: "Revoga um Status publicado pela própria sessão (também disponível em DELETE /api/{sessionId}/status/{messageId}).",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            messageId: "3EB0STATUS123",
+            allContacts: true
+        },
+        response: {
+            success: true,
+            deletedMessageId: "3EB0STATUS123"
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-privacy-get",
+        method: "GET",
+        path: "/api/{sessionId}/status/privacy",
+        tag: "Nativo Baileys",
+        summary: "Consultar privacidade de Status",
+        description: "Retorna a configuração atual de privacidade de Status da conta.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: null,
+        response: {
+            success: true,
+            statusPrivacy: "contacts"
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "status-privacy-put",
+        method: "PUT",
+        path: "/api/{sessionId}/status/privacy",
+        tag: "Nativo Baileys",
+        summary: "Atualizar privacidade de Status",
+        description: "Atualiza quem pode ver seus Status: all, contacts, contact_blacklist ou none.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            value: "contacts"
+        },
+        response: {
+            success: true,
+            statusPrivacy: "contacts"
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "profile-status-update",
+        method: "POST",
+        path: "/api/{sessionId}/profile/status",
+        tag: "Nativo Baileys",
+        summary: "Atualizar recado do perfil",
+        description: "Atualiza o texto de recado (About) do perfil do WhatsApp da sessão.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            status: "Disponível para atendimento"
+        },
+        response: {
+            success: true,
+            status: "Disponível para atendimento"
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "profile-status-fetch",
+        method: "POST",
+        path: "/api/{sessionId}/profile/status/fetch",
+        tag: "Nativo Baileys",
+        summary: "Consultar recado do perfil",
+        description: "Consulta o recado (About) da própria sessão ou de um número informado.",
+        pathParams: [{ name: "sessionId", description: "ID da sessão" }],
+        body: {
+            phone: "5561991748140"
+        },
+        response: {
+            success: true,
+            jid: "5561991748140@s.whatsapp.net",
+            status: "Disponível",
+            setAt: "2026-11-26T12:00:00.000Z"
+        }
+    },
+    {
+        category: "Status / Stories",
+        id: "evo-send-status",
+        method: "POST",
+        path: "/message/sendStatus/{instance}",
+        tag: "Evolution Compat",
+        summary: "Publicar Status (Evolution Compat)",
+        description: "Endpoint compatível com Evolution API v2 para envio de Status de texto ou mídia.",
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            type: "text",
+            content: "Novidades!",
+            backgroundColor: "#315575",
+            font: 1,
+            allContacts: true
+        },
+        response: {
+            key: {
+                remoteJid: "status@broadcast",
+                fromMe: true,
+                id: "3EB0EVOSTATUS"
+            }
+        }
+    },
+
     // ---------------- WEBHOOKS & EVENTOS ----------------
     {
         category: "Webhooks & Eventos",
@@ -1069,6 +1313,83 @@ const endpointsData = [
         response: {
             success: true,
             clients: 2
+        }
+    },
+    {
+        category: "Webhooks & Eventos",
+        id: "webhook-status-upsert",
+        method: "POST",
+        path: "(Webhook Recebido) event: status.upsert",
+        tag: "Nativo Baileys",
+        summary: "Payload Webhook: status.upsert",
+        description: "Disparado via POST para a URL de webhook da sessão sempre que um Status (texto, mídia ou revogação protocolMessage type=0) chega em status@broadcast. Não é enviado em messages.upsert.",
+        headers: {
+            "Content-Type": "application/json",
+            "x-webhook-secret": "opcional (literal em modo simple ou HMAC-SHA256 hex em modo hmac)"
+        },
+        body: {
+            sessionId: "quark_vendas2",
+            event: "status.upsert",
+            data: {
+                type: "notify",
+                messages: [
+                    {
+                        key: {
+                            remoteJid: "status@broadcast",
+                            fromMe: false,
+                            id: "3EB0A1B2C3D4E5F67890",
+                            participant: "5561991748140@s.whatsapp.net",
+                            participantAlt: "123456789012345@lid"
+                        },
+                        messageTimestamp: 1764179714,
+                        pushName: "João Silva",
+                        broadcast: true,
+                        message: {
+                            extendedTextMessage: {
+                                text: "Promoção relâmpago hoje!",
+                                backgroundArgb: 4281423221,
+                                font: 1
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        response: {
+            status: "ok"
+        }
+    },
+    {
+        category: "Webhooks & Eventos",
+        id: "webhook-status-receipt",
+        method: "POST",
+        path: "(Webhook Recebido) event: status.receipt",
+        tag: "Nativo Baileys",
+        summary: "Payload Webhook: status.receipt",
+        description: "Disparado via POST quando um contato recebe ou visualiza um Status publicado pela sessão (receiptTimestamp = entregue; readTimestamp = visualizado).",
+        headers: {
+            "Content-Type": "application/json",
+            "x-webhook-secret": "opcional (simple ou hmac)"
+        },
+        body: {
+            sessionId: "quark_vendas2",
+            event: "status.receipt",
+            data: {
+                key: {
+                    remoteJid: "status@broadcast",
+                    id: "3EB0MEUSTATUS12345",
+                    fromMe: true,
+                    participant: "5561991748140@s.whatsapp.net"
+                },
+                receipt: {
+                    userJid: "5561991748140@s.whatsapp.net",
+                    receiptTimestamp: 1764179810,
+                    readTimestamp: 1764179825
+                }
+            }
+        },
+        response: {
+            status: "ok"
         }
     }
 ];
@@ -1381,7 +1702,7 @@ function buildHtml() {
             </div>
             <div class="rule-card">
                 <h4>5. Webhooks &amp; Retries</h4>
-                <p>Dispara <code>messages.upsert</code>, <code>messages.update</code>, <code>message-receipt.update</code>, <code>connection.update</code>, <code>labels.edit</code> e <code>labels.association</code> com até 3 tentativas automáticas.</p>
+                <p>Dispara <code>messages.upsert</code>, <code>messages.update</code>, <code>message-receipt.update</code>, <code>status.upsert</code>, <code>status.receipt</code>, <code>connection.update</code>, <code>labels.edit</code> e <code>labels.association</code> com até 3 tentativas automáticas.</p>
             </div>
         </div>
 

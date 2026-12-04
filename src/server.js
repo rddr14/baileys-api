@@ -5,6 +5,7 @@ const path = require('path');
 const routes = require('./routes');
 const evolutionRoutes = require('./evolutionRoutes');
 const whatsapp = require('./whatsapp');
+const { apiKeyAuth, getApiKeys } = require('./apiKeyAuth');
 const fs = require('fs');
 
 const app = express();
@@ -23,15 +24,24 @@ app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 // Roteamento
 app.use(express.static(path.join(__dirname, '../public')));
 
+// Health check sempre aberto (não exige API key)
+app.get('/health', (req, res) => {
+    res.json({ success: true, status: 'ok', apiKeyRequired: getApiKeys().length > 0 });
+});
+
 // Rota amigável para a Documentação RESTful
 app.get('/docs', (req, res) => {
     res.sendFile(path.join(__dirname, '../public/docs.html'));
 });
 
-app.use('/api', routes);
+// Autenticação por API key (só aplica se houver chave cadastrada).
+// /health e /docs são declarados antes deste middleware, portanto ficam abertos.
+const requireApiKey = apiKeyAuth();
+
+app.use('/api', requireApiKey, routes);
 
 // Camada de compatibilidade 100% com Evolution API v2 (atende rotas como /group/fetchAllGroups/..., /message/sendText/..., etc)
-app.use(evolutionRoutes);
+app.use(requireApiKey, evolutionRoutes);
 app.use('/api', evolutionRoutes);
 
 // Iniciando as conexões ativas com WhatsApp

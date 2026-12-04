@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('./whatsapp');
+const axios = require('axios');
 const { proto, generateWAMessageFromContent } = require('@whiskeysockets/baileys');
 
 // Middleware para verificar conexão da sessão
@@ -209,9 +210,11 @@ router.put('/instance/update/:instance', async (req, res) => {
 router.get('/webhook/find/:instance', (req, res) => {
     const { instance } = req.params;
     const url = whatsapp.getWebhook(instance);
+    const ownUrl = whatsapp.getWebhooks ? whatsapp.getWebhooks()[instance] : null;
     res.json({
         enabled: !!url,
         url: url || '',
+        fallback: !!url && !ownUrl,
         webhook_by_events: false,
         webhook_base64: false,
         events: [
@@ -232,11 +235,15 @@ router.post('/webhook/set/:instance', (req, res) => {
     const webhookData = body.webhook || body;
     const url = webhookData.url;
     const enabled = webhookData.enabled !== undefined ? Boolean(webhookData.enabled) : Boolean(url);
+    const secret = webhookData.secret;
+    const secretEnabled = webhookData.secretEnabled !== undefined
+        ? Boolean(webhookData.secretEnabled)
+        : (webhookData.secret_enabled !== undefined ? Boolean(webhookData.secret_enabled) : Boolean(secret));
 
     if (!enabled || !url) {
         whatsapp.deleteWebhook(instance);
     } else {
-        whatsapp.setWebhook(instance, url);
+        whatsapp.setWebhook(instance, url, (secretEnabled && secret) ? secret : null);
     }
 
     res.json({
@@ -1337,4 +1344,103 @@ router.post('/message/sendButtons/:instance', requireConnection, async (req, res
         res.status(500).json({ status: 'ERROR', message: e.message });
     }
 });
+// ==========================================
+// 7. STATUS / STORIES & PROFILE STATUS (Evolution Compat)
+// ==========================================
+
+// POST /message/sendStatus/:instance
+router.post('/message/sendStatus/:instance', requireConnection, async (req, res) => {
+    try {
+        const { instance } = req.params;
+        const {
+            type = 'text',
+            content,
+            text,
+            caption,
+            backgroundColor,
+            font,
+            allContacts = true,
+            statusJidList
+        } = req.body || {};
+
+        const cleanType = String(type || 'text').toLowerCase();
+        if (cleanType === 'text') {
+            const finalText = content ?? text;
+            if (!finalText) {
+                return res.status(400).json({ status: 'ERROR', message: 'Parâmetro content é obrigatório para status de texto.' });
+            }
+            const out = await whatsapp.sendTextStatus(instance, {
+                text: finalText,
+                backgroundColor,
+                font,
+                statusJidList,
+                allContacts: Boolean(allContacts)
+            });
+            return res.json(out.result || out);
+        }
+
+        const mediaSource = content;
+        if (!mediaSource) {
+            return res.status(400).json({ status: 'ERROR', message: 'Parâmetro content (URL ou base64) é obrigatório.' });
+        }
+
+        let buffer;
+        let mimetype = null;
+        if (String(mediaSource).startsWith('http://') || String(mediaSource).startsWith('https://')) {
+            const resp = await axios.get(String(mediaSource), { responseType: 'arraybuffer', timeout: 45000 });
+            buffer = Buffer.from(resp.data);
+            mimetype = resp.headers?.['content-type'] || null;
+        } else {
+            const raw = String(mediaSource);
+            let clean = raw;
+            if (raw.includes(';base64,')) {
+                const [header, data] = raw.split(';base64,');
+                clean = data;
+                if (header.startsWith('data:')) mimetype = header.slice(5) || null;
+            }
+            buffer = Buffer.from(clean, 'base64');
+        }
+
+        const out = await whatsapp.sendMediaStatus(instance, {
+            type: cleanType,
+            buffer,
+            mimetype,
+            caption,
+            backgroundColor,
+            statusJidList,
+            allContacts: Boolean(allContacts)
+        });
+        res.json(out.result || out);
+    } catch (e) {
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
+// POST /chat/updateProfileStatus/:instance
+router.post('/chat/updateProfileStatus/:instance', requireConnection, async (req, res) => {
+    try {
+        const { instance } = req.params;
+        const { status } = req.body || {};
+        if (status === undefined || status === null) {
+            return res.status(400).json({ status: 'ERROR', message: 'Parâmetro status é obrigatório.' });
+        }
+        const out = await whatsapp.updateProfileStatus(instance, status);
+        res.json({ status: 'SUCCESS', ...out });
+    } catch (e) {
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
+// POST /chat/fetchProfileStatus/:instance
+router.post('/chat/fetchProfileStatus/:instance', requireConnection, async (req, res) => {
+    try {
+        const { instance } = req.params;
+        const { number } = req.body || {};
+        const out = await whatsapp.fetchProfileStatus(instance, number || null);
+        res.json(out);
+    } catch (e) {
+        res.status(500).json({ status: 'ERROR', message: e.message });
+    }
+});
+
 module.exports = router;
