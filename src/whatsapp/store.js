@@ -1,0 +1,346 @@
+const globalDirectory = require('../globalDirectory');
+const {
+    STORE_SAVE_DEBOUNCE_MS,
+    MAX_MESSAGES_PER_CHAT,
+    isStatusJid,
+    isIgnoredJid,
+    getCachedGroup,
+    setCachedGroup
+} = require('./state');
+const { markMessageDelivered } = require('./deliveryAck');
+const { getPersistedLabels, savePersistedLabels } = require('./persistence');
+const { sendWebhook } = require('./webhooks');
+const { indexLidPair, indexGroupParticipants, mergeContact, rememberPushName } = require('./contacts');
+const { recordStatusMessage, recordStatusReceipt } = require('./statuses');
+
+function pushMessageWithLimit(store, msg) {
+    const jid = msg?.key?.remoteJid;
+    if (!jid || isIgnoredJid(jid)) return false;
+
+    if (!store.messages[jid]) store.messages[jid] = [];
+    const list = store.messages[jid];
+    const msgId = msg.key?.id;
+
+    if (msgId) {
+        const existingIndex = list.findIndex((item) => item.key?.id === msgId);
+        if (existingIndex !== -1) {
+            list[existingIndex] = msg;
+            return true;
+        }
+    }
+
+    list.push(msg);
+    if (list.length > MAX_MESSAGES_PER_CHAT) {
+        list.splice(0, list.length - MAX_MESSAGES_PER_CHAT);
+    }
+    return true;
+}
+
+function bindLabelEvents(ev, store, sessionId) {
+    ev.on('labels.edit', (label) => {
+        if (label.deleted) {
+            delete store.labels[label.id];
+        } else {
+            store.labels[label.id] = label;
+        }
+        savePersistedLabels(sessionId, store.labels);
+        sendWebhook(sessionId, 'labels.edit', label);
+        console.log(`[${sessionId}] Label atualizado:`, label.name);
+    });
+
+    ev.on('labels.association', ({ type, association }) => {
+        const jid = association?.chatId || association?.messageId;
+        if (!jid || !association) return;
+        if (type === 'add') {
+            if (!store.labelAssocs[jid]) store.labelAssocs[jid] = [];
+            if (!store.labelAssocs[jid].includes(association.labelId)) {
+                store.labelAssocs[jid].push(association.labelId);
+            }
+        } else if (store.labelAssocs[jid]) {
+            store.labelAssocs[jid] = store.labelAssocs[jid].filter(id => id !== association.labelId);
+        }
+        sendWebhook(sessionId, 'labels.association', {
+            type,
+            association,
+            chatId: jid,
+            labelId: association.labelId,
+            labelName: store.labels?.[association.labelId]?.name || ''
+        });
+    });
+}
+
+// Inicializa a store (memória local com snapshot leve em SQLite) para uma sessão específica
+function createStore(sessionId, authDb) {
+    const snapshot = authDb ? authDb.loadStoreSnapshot() : { chats: {}, contacts: {}, messages: {} };
+
+    for (const jid of Object.keys(snapshot.messages || {})) {
+        const list = snapshot.messages[jid];
+        if (Array.isArray(list) && list.length > MAX_MESSAGES_PER_CHAT) {
+            list.splice(0, list.length - MAX_MESSAGES_PER_CHAT);
+        }
+    }
+
+    let dirty = false;
+    let saveTimer = null;
+
+    const store = {
+        _sessionId: sessionId,
+        chats: snapshot.chats || {},
+        contacts: snapshot.contacts || {},
+        messages: snapshot.messages || {},
+        statuses: [],
+        statusReceipts: {},
+        labels: getPersistedLabels(sessionId),
+        labelAssocs: {},
+        flushSave: () => {
+            if (saveTimer) {
+                clearTimeout(saveTimer);
+                saveTimer = null;
+            }
+            if (!dirty || !authDb) return;
+            dirty = false;
+            try {
+                authDb.saveStoreSnapshot(store);
+            } catch (err) {
+                console.error(`[${sessionId}] Falha ao persistir snapshot da store:`, err.message);
+            }
+        },
+        scheduleStoreSave: () => {
+            dirty = true;
+            if (saveTimer || !authDb) return;
+            saveTimer = setTimeout(() => {
+                saveTimer = null;
+                if (!dirty) return;
+                dirty = false;
+                try {
+                    authDb.saveStoreSnapshot(store);
+                } catch (err) {
+                    console.error(`[${sessionId}] Falha ao persistir snapshot da store:`, err.message);
+                }
+            }, STORE_SAVE_DEBOUNCE_MS);
+            if (typeof saveTimer.unref === 'function') {
+                saveTimer.unref();
+            }
+        },
+        bind: (ev) => {
+            ev.on('messaging-history.set', ({ chats, contacts, messages, lidPnMappings }) => {
+                let changed = false;
+                for (const m of (lidPnMappings || [])) {
+                    if (m) globalDirectory.recordLidMapping(m.lid || m.lidJid, m.pn || m.pnJid || m.phoneNumber);
+                }
+                for (const chat of (chats || [])) {
+                    if (chat?.id && !isIgnoredJid(chat.id)) {
+                        store.chats[chat.id] = chat;
+                        changed = true;
+                    }
+                }
+                for (const contact of (contacts || [])) {
+                    if (mergeContact(store, contact)) changed = true;
+                }
+                for (const msg of (messages || [])) {
+                    if (pushMessageWithLimit(store, msg)) changed = true;
+                    if (rememberPushName(store, msg)) changed = true;
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('messages.upsert', async (m) => {
+                const allMessages = Array.isArray(m?.messages) ? m.messages : [];
+                const statusMessages = [];
+                const regularMessages = [];
+
+                for (const msg of allMessages) {
+                    try {
+                        const rj = msg?.key?.remoteJid;
+                        const fm = msg?.key?.fromMe;
+                        const txt = msg?.message?.conversation || msg?.message?.extendedTextMessage?.text || Object.keys(msg?.message || {})[0] || '';
+                        console.log(`[${sessionId}][DEBUG-RECV] fromMe=${fm} remoteJid=${rj} pushName=${msg?.pushName || ''} text=${JSON.stringify(txt)}`);
+                    } catch (_) {}
+                    if (isStatusJid(msg?.key?.remoteJid)) {
+                        statusMessages.push(msg);
+                    } else {
+                        regularMessages.push(msg);
+                    }
+                }
+
+                if (statusMessages.length > 0) {
+                    for (const sMsg of statusMessages) {
+                        recordStatusMessage(store, sMsg);
+                    }
+                    sendWebhook(sessionId, 'status.upsert', { type: m.type, messages: statusMessages });
+                }
+
+                if (regularMessages.length === 0) {
+                    return;
+                }
+
+                sendWebhook(sessionId, 'messages.upsert', { ...m, messages: regularMessages });
+                let changed = false;
+
+                for (const msg of regularMessages) {
+                    const jid = msg.key?.remoteJid;
+                    if (!jid || isIgnoredJid(jid)) continue;
+                    if (pushMessageWithLimit(store, msg)) changed = true;
+                    if (rememberPushName(store, msg)) changed = true;
+                }
+
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('messages.update', (m) => {
+                sendWebhook(sessionId, 'messages.update', m);
+                let changed = false;
+                for (const update of (m || [])) {
+                    const jid = update.key?.remoteJid;
+                    const msgId = update.key?.id;
+                    const status = update.update?.status;
+
+                    // Status 3 = DELIVERY_ACK (2 checks), 4 = READ, 5 = PLAYED
+                    if (msgId && typeof status === 'number' && status >= 3) {
+                        markMessageDelivered(sessionId, msgId);
+                    }
+
+                    if (jid && store.messages[jid]) {
+                        const index = store.messages[jid].findIndex(msg => msg.key?.id === msgId);
+                        if (index !== -1) {
+                            Object.assign(store.messages[jid][index], update.update);
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('messages.reaction', (reactions) => {
+                for (const r of (reactions || [])) {
+                    const keys = [r?.key, r?.reaction?.key];
+                    for (const k of keys) {
+                        if (!k) continue;
+                        const candidates = k.remoteJid?.endsWith('@g.us')
+                            ? [k.participant, k.participantAlt]
+                            : [k.remoteJid, k.remoteJidAlt, k.participant, k.participantAlt];
+                        indexLidPair(candidates);
+                    }
+                }
+            });
+
+            ev.on('message-receipt.update', (m) => {
+                sendWebhook(sessionId, 'message-receipt.update', m);
+                for (const item of (m || [])) {
+                    if (item?.key?.id) {
+                        markMessageDelivered(sessionId, item.key.id);
+                    }
+                    if (isStatusJid(item?.key?.remoteJid) && item?.key?.id) {
+                        recordStatusReceipt(store, item);
+                        sendWebhook(sessionId, 'status.receipt', item);
+                    }
+                }
+            });
+
+            bindLabelEvents(ev, store, sessionId);
+
+            ev.on('chats.upsert', (newChats) => {
+                let changed = false;
+                for (const chat of (newChats || [])) {
+                    if (chat?.id && !isIgnoredJid(chat.id)) {
+                        store.chats[chat.id] = chat;
+                        changed = true;
+                    }
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('chats.update', (updates) => {
+                let changed = false;
+                for (const update of (updates || [])) {
+                    if (update?.id && store.chats[update.id]) {
+                        Object.assign(store.chats[update.id], update);
+                        changed = true;
+                    }
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('contacts.upsert', (newContacts) => {
+                let changed = false;
+                for (const contact of (newContacts || [])) {
+                    if (mergeContact(store, contact)) {
+                        changed = true;
+                    }
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('contacts.update', (updates) => {
+                let changed = false;
+                for (const update of (updates || [])) {
+                    if (mergeContact(store, update)) {
+                        changed = true;
+                    }
+                }
+                if (changed) store.scheduleStoreSave();
+            });
+
+            ev.on('lid-mapping.update', (mappings) => {
+                const list = Array.isArray(mappings) ? mappings : [mappings];
+                for (const m of list) {
+                    if (m) {
+                        globalDirectory.recordLidMapping(m.lid || m.lidJid, m.pn || m.pnJid || m.phoneNumber);
+                    }
+                }
+            });
+
+            ev.on('groups.upsert', (groups) => {
+                for (const group of (groups || [])) {
+                    setCachedGroup(sessionId, group);
+                    indexGroupParticipants(group?.participants);
+                }
+            });
+
+            ev.on('groups.update', (updates) => {
+                for (const update of (updates || [])) {
+                    if (!update?.id) continue;
+                    const cached = getCachedGroup(sessionId, update.id);
+                    if (cached) {
+                        setCachedGroup(sessionId, { ...cached, ...update });
+                    }
+                    indexGroupParticipants(update?.participants);
+                }
+            });
+
+            ev.on('group-participants.update', ({ participants }) => {
+                indexGroupParticipants(participants);
+            });
+        }
+    };
+
+    // Backfill: sincroniza contatos já salvos na sessão para o diretório global
+    const seenContactIds = new Set();
+    let contactsSynced = 0;
+    for (const c of Object.values(store.contacts || {})) {
+        if (!c?.id || seenContactIds.has(c.id)) continue;
+        seenContactIds.add(c.id);
+        mergeContact(store, c, { silent: true });
+        contactsSynced++;
+    }
+
+    // Backfill: extrai pushNames, vCards e mapeamentos LID<->PN das mensagens já persistidas (inclusive grupos)
+    let backfilled = 0;
+    for (const list of Object.values(store.messages || {})) {
+        if (!Array.isArray(list)) continue;
+        for (const msg of list) {
+            if (rememberPushName(store, msg, { silent: true })) backfilled++;
+        }
+    }
+    if (backfilled > 0 || contactsSynced > 0) {
+        console.log(`[${sessionId}] Backfill: ${contactsSynced} contato(s) sincronizados e ${backfilled} pushName(s) atualizados a partir do histórico.`);
+        if (backfilled > 0) store.scheduleStoreSave();
+    }
+
+    return store;
+}
+
+module.exports = {
+    pushMessageWithLimit,
+    createStore
+};

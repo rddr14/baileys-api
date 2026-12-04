@@ -8,11 +8,16 @@ Atualizar sempre que mover ou criar módulos.
 | Arquivo | Linhas | Responsabilidade |
 |---|---:|---|
 | `src/server.js` | 69 | Bootstrap Express, middlewares, montagem de routers, auto-conexão de sessões. |
-| `src/whatsapp.js` | 1920 | Fachada do núcleo Baileys: conexão, stores, status, contatos, mensagens. Reexporta os módulos de `src/whatsapp/*`. **Acima do limite.** |
+| `src/whatsapp.js` | 841 | Fachada do núcleo Baileys: conexão/socket, sessões, status/stories e reexportação dos módulos de `src/whatsapp/*`. **Acima do limite.** |
 | `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
 | `src/whatsapp/deliveryAck.js` | 44 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
 | `src/whatsapp/persistence.js` | 175 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels. |
 | `src/whatsapp/webhooks.js` | 38 | Disparo de webhooks (`sendWebhook`) com retry e assinatura. |
+| `src/whatsapp/contacts.js` | 326 | Contatos: merge, pushName, vCards, indexação LID<->PN, resync, update e save. |
+| `src/whatsapp/identities.js` | 153 | Resolução de identidade (`findGlobalPushName`, `resolveParticipantIdentity`). |
+| `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
+| `src/whatsapp/statuses.js` | 125 | Status/stories em memória (`pruneStatuses`, `recordStatusMessage`, `recordStatusReceipt`). |
+| `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
 | `src/routes.js` | 1848 | Rotas REST nativas `/api/*` (sessões, mensagens, chats, contatos, grupos, labels, catálogo, status). **Acima do limite.** |
 | `src/evolutionRoutes.js` | 1446 | Camada de compatibilidade Evolution API v2. **Acima do limite.** |
 | `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Acima do limite. |
@@ -76,6 +81,10 @@ graph TD
   nomes exportados para preservar o contrato consumido por `src/server.js` e testes.
 - Dentro de `src/whatsapp/*`, `state.js` é a base sem dependências internas; `deliveryAck`
   e `persistence` dependem apenas de `state`; `webhooks` depende de `persistence` (sem ciclos).
+- `identities` e `messages` dependem apenas de `state`/`globalDirectory`; `contacts` depende de
+  `state`, `webhooks` e `identities`; `statuses` depende de `state`; `store` depende de
+  `state`, `deliveryAck`, `persistence`, `webhooks`, `contacts` e `statuses`. Nenhum módulo de
+  `src/whatsapp/*` importa a fachada `src/whatsapp.js` (sem ciclos).
 
 ## Contrato
 
