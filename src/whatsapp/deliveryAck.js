@@ -4,7 +4,8 @@ function markMessageDelivered(sessionId, messageId) {
     if (!messageId) return;
     const key = `${sessionId}:${messageId}`;
     deliveredMessageIds.add(key);
-    setTimeout(() => deliveredMessageIds.delete(key), 120000); // Limpa cache após 2 min
+    const cleanupTimer = setTimeout(() => deliveredMessageIds.delete(key), 120000); // Limpa cache após 2 min
+    if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
 
     if (pendingDeliveryAcks.has(key)) {
         const resolveFn = pendingDeliveryAcks.get(key);

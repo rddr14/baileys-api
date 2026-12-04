@@ -96,36 +96,45 @@ function buildContract() {
     };
 }
 
-test('contract: whatsapp exports are stable', () => {
-    const current = buildContract();
-    const update = process.env.UPDATE_SNAPSHOT === '1';
+function maybeUpdateSnapshot(current) {
+    if (process.env.UPDATE_SNAPSHOT !== '1') return false;
+    fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
+    fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(current, null, 2) + '\n');
+    console.log(`Snapshot gravado: ${path.relative(ROOT, SNAPSHOT_FILE)}`);
+    console.log(`  exports whatsapp : ${current.whatsapp.keys.length}`);
+    console.log(`  rotas routes     : ${current.routes.length}`);
+    console.log(`  rotas evolution  : ${current.evolutionRoutes.length}`);
+    return true;
+}
 
-    if (update) {
-        fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
-        fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(current, null, 2) + '\n');
-        console.log(`Snapshot gravado: ${path.relative(ROOT, SNAPSHOT_FILE)}`);
-        console.log(`  exports whatsapp : ${current.whatsapp.keys.length}`);
-        console.log(`  rotas routes     : ${current.routes.length}`);
-        console.log(`  rotas evolution  : ${current.evolutionRoutes.length}`);
-        return;
-    }
-
+function readExpectedSnapshot() {
     assert.ok(fs.existsSync(SNAPSHOT_FILE), `Snapshot ausente: ${SNAPSHOT_FILE}. Rode npm run test:snapshot.`);
-    const expected = JSON.parse(fs.readFileSync(SNAPSHOT_FILE, 'utf8'));
+    return JSON.parse(fs.readFileSync(SNAPSHOT_FILE, 'utf8'));
+}
 
-    assert.deepEqual(
-        current.whatsapp,
-        expected.whatsapp,
-        'Contrato de exports do whatsapp mudou.'
-    );
-    assert.deepEqual(
-        current.routes,
-        expected.routes,
-        'Contrato/ordem das rotas nativas mudou.'
-    );
-    assert.deepEqual(
-        current.evolutionRoutes,
-        expected.evolutionRoutes,
-        'Contrato/ordem das rotas Evolution mudou.'
-    );
+test('whatsapp exports', () => {
+    const current = loadWhatsappContract();
+    const expected = readExpectedSnapshot();
+    if (maybeUpdateSnapshot(buildContract())) return;
+
+    assert.equal(current.keys.length, expected.whatsapp.keys.length, 'Número de exports do whatsapp mudou.');
+    assert.deepEqual(current, expected.whatsapp, 'Contrato de exports do whatsapp mudou.');
+});
+
+test('native routes', () => {
+    const current = extractExpressRoutes(require(path.join(ROOT, 'src', 'routes')));
+    const expected = readExpectedSnapshot();
+    if (maybeUpdateSnapshot(buildContract())) return;
+
+    assert.equal(current.length, expected.routes.length, 'Número de rotas nativas mudou.');
+    assert.deepEqual(current, expected.routes, 'Contrato/ordem das rotas nativas mudou.');
+});
+
+test('evolution routes', () => {
+    const current = extractExpressRoutes(require(path.join(ROOT, 'src', 'evolutionRoutes')));
+    const expected = readExpectedSnapshot();
+    if (maybeUpdateSnapshot(buildContract())) return;
+
+    assert.equal(current.length, expected.evolutionRoutes.length, 'Número de rotas Evolution mudou.');
+    assert.deepEqual(current, expected.evolutionRoutes, 'Contrato/ordem das rotas Evolution mudou.');
 });
