@@ -69,6 +69,14 @@ function createConnectionUpdateHandler(sessionId, sock) {
             const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
             console.log(`[${new Date().toISOString()}] [${sessionId}] Conexão fechada. statusCode=${statusCode ?? 'none'} (${reasonName}) msg=${errorMsg} reconectar=${shouldReconnect} tentativas=${currentSession.reconnectAttempts}`);
 
+            // P1-1: durante o shutdown não agenda reconexão (nem reset automático).
+            const { isSessionShuttingDown } = require('./lifecycle');
+            if (isSessionShuttingDown()) {
+                console.log(`[${sessionId}] Shutdown em andamento: reconexão suprimida.`);
+                currentSession.connectionStatus = 'disconnected';
+                return;
+            }
+
             if (shouldReconnect) {
                 currentSession.reconnectAttempts = (currentSession.reconnectAttempts || 0) + 1;
                 if (currentSession.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {

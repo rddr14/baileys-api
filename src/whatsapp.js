@@ -3,7 +3,7 @@ const globalDirectory = require('./globalDirectory');
 const {
     connectToWhatsApp, getSocket, getStatus, getQrCode, getStore, getSavedSessionIds, getAllSessions
 } = require('./whatsapp/connection');
-const { logout, resetSession } = require('./whatsapp/lifecycle');
+const { logout, resetSession, deleteSession } = require('./whatsapp/lifecycle');
 const {
     findMessageById, resolveStatusJidList, sendTextStatus, sendMediaStatus, deleteStatus,
     listStatuses, readStatus, reactStatus
@@ -23,6 +23,7 @@ const { findChatMessagesByPhone, getMessageMetadata, downloadMedia, fetchChatHis
 
 module.exports = {
     connectToWhatsApp, getSocket, getStatus, getQrCode, getStore, findMessageById, logout, resetSession,
+    deleteSession,
     downloadMedia, findChatMessagesByPhone, getMessageMetadata, getAllSessions, getSavedSessionIds,
     getWebhooks, getWebhook, getWebhookSecret, setWebhook, deleteWebhook, getOnlineStatus, setOnlineStatus,
     getButtonSettings, setButtonSettings, waitForDeliveryAck, resyncSessionContacts, updateContact,

@@ -12,7 +12,8 @@ const {
     WA_VERSION_CACHE_TTL_MS,
     sessions,
     shouldIgnoreSocketJid,
-    getCachedGroup
+    getCachedGroup,
+    createGroupCache
 } = require('./state');
 const {
     getWebhooks,
@@ -106,7 +107,7 @@ async function connectToWhatsApp(sessionId, options = {}) {
         sock: null,
         store: existing?.store || null,
         authDb: existing?.authDb || null,
-        groupCache: existing?.groupCache || new Map(),
+        groupCache: existing?.groupCache || createGroupCache(),
         qrCodeUrl: null,
         connectionStatus: 'connecting',
         isConnecting: true,

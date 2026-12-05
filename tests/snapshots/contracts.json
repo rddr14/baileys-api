@@ -2,6 +2,7 @@
   "whatsapp": {
     "keys": [
       "connectToWhatsApp",
+      "deleteSession",
       "deleteStatus",
       "deleteWebhook",
       "downloadMedia",
@@ -45,6 +46,7 @@
     ],
     "types": {
       "connectToWhatsApp": "function",
+      "deleteSession": "function",
       "deleteStatus": "function",
       "deleteWebhook": "function",
       "downloadMedia": "function",
@@ -88,6 +90,7 @@
     }
   },
   "routes": [
+    "GET /metrics",
     "POST /sse-token",
     "GET /atendimento-events/stream",
     "POST /atendimento-events/emit",

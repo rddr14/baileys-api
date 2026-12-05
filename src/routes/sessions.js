@@ -55,10 +55,10 @@ router.post('/:sessionId/logout', validateSessionParam, requireConnection, async
     }
 });
 
-// Apaga totalmente a sessão (Delete file)
+// Apaga totalmente a sessão (Delete file) — remoção definitiva.
 router.delete('/:sessionId/session', validateSessionParam, async (req, res) => {
     try {
-        await whatsapp.resetSession(req.params.sessionId);
+        await whatsapp.deleteSession(req.params.sessionId);
         res.json({ success: true, message: 'Sessão apagada completamente. Reinicie para escanear.' });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao resetar sessão.' });

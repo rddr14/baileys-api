@@ -69,6 +69,36 @@ function getSseTokenCount() {
     return tokens.size;
 }
 
+/**
+ * Remove tokens cuja chave satisfaz `predicate` (usado por `sessionId` em
+ * `deleteSession`/`resetSession`). Tokens de sessão são emitidos como
+ * `<sessionId>.<random>` por `issueSseTokenForSession`.
+ * @returns {number} quantidade removida.
+ */
+function clearSseTokensMatching(predicate) {
+    if (typeof predicate !== 'function') return 0;
+    let removed = 0;
+    for (const token of Array.from(tokens.keys())) {
+        let match = false;
+        try { match = Boolean(predicate(token)); } catch (_) { match = false; }
+        if (match) {
+            tokens.delete(token);
+            removed += 1;
+        }
+    }
+    return removed;
+}
+
+/** Emite um token vinculado a um `sessionId` (prefijo `<sessionId>.`). */
+function issueSseTokenForSession(sessionId, options = {}) {
+    const issued = issueSseToken(options);
+    const sessionToken = `${sessionId}.${issued.token}`;
+    const expiresAt = tokens.get(issued.token);
+    tokens.delete(issued.token);
+    tokens.set(sessionToken, expiresAt);
+    return { token: sessionToken, expiresAt };
+}
+
 /** Apenas para testes: limpa o estado em memória. */
 function resetSseTokens() {
     tokens.clear();
@@ -77,8 +107,10 @@ function resetSseTokens() {
 module.exports = {
     SSE_TOKEN_TTL_MS,
     issueSseToken,
+    issueSseTokenForSession,
     consumeSseToken,
     cleanupExpiredSseTokens,
     getSseTokenCount,
+    clearSseTokensMatching,
     resetSseTokens
 };

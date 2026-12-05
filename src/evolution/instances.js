@@ -130,7 +130,7 @@ router.delete('/instance/logout/:instance', async (req, res) => {
 router.delete('/instance/delete/:instance', async (req, res) => {
     const { instance } = req.params;
     try {
-        await whatsapp.resetSession(instance);
+        await whatsapp.deleteSession(instance);
         res.json({ status: 'SUCCESS', message: 'Instância removida com sucesso' });
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });

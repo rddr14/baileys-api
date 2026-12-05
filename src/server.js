@@ -5,6 +5,10 @@ const whatsapp = require('./whatsapp');
 const { logProductionApiKeyStatus } = require('./apiKeyAuth');
 const { warnIfCorsUnconfigured } = require('./http/cors');
 const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
+const { createGracefulShutdown } = require('./http/shutdown');
+const { sessions, startMemoryCacheSweep, stopMemoryCacheSweep } = require('./whatsapp/state');
+const lifecycle = require('./whatsapp/lifecycle');
+const { shutdownWebhookQueue } = require('./whatsapp/webhooks');
 
 const PORT = process.env.PORT || 3000;
 
@@ -35,11 +39,14 @@ if (savedSessionIds.length === 0) {
 }
 
 // GC de uploads órfãos (nunca em NODE_ENV=test). `setInterval(...).unref()` interno.
+let uploadsGcTimer = null;
 if (process.env.NODE_ENV !== 'test') {
-    startUploadsGc({ dir: UPLOADS_DIR });
+    uploadsGcTimer = startUploadsGc({ dir: UPLOADS_DIR });
+    // P1-3: limpeza periódica dos caches em memória (TTL dos ACKs de entrega).
+    startMemoryCacheSweep();
 }
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
     console.log(`\n========================================`);
     console.log(`API rodando na porta ${PORT}`);
     console.log(`========================================`);
@@ -48,3 +55,17 @@ app.listen(PORT, () => {
     console.log(`Enviar Mensagem  : POST http://localhost:${PORT}/api/messages/text`);
     console.log(`========================================\n`);
 });
+
+// Shutdown gracioso (P1-1): um ÚNICO controlador idempotente no lifecycle.
+// O handler instalado aqui inclui o servidor HTTP e o GC de uploads; os
+// listeners SIGINT/SIGTERM do lifecycle disparam esta mesma função.
+const gracefulShutdown = createGracefulShutdown({
+    sessions,
+    getServer: () => server,
+    stopTimers: [
+        () => { if (uploadsGcTimer) clearInterval(uploadsGcTimer); },
+        () => { stopMemoryCacheSweep(); }
+    ],
+    stopWebhookQueue: shutdownWebhookQueue
+});
+lifecycle.setShutdownHandler(gracefulShutdown);
