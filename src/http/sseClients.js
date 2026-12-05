@@ -12,6 +12,20 @@
 
 const clients = new Set();
 
+const SSE_MAX_CLIENTS_DEFAULT = 50;
+
+/** Limite de conexões SSE simultâneas (`SSE_MAX_CLIENTS`, default 50). */
+function getSseMaxClients() {
+    const raw = Number(process.env.SSE_MAX_CLIENTS);
+    if (!Number.isFinite(raw) || raw <= 0) return SSE_MAX_CLIENTS_DEFAULT;
+    return Math.floor(raw);
+}
+
+/** true se ainda há vaga para uma nova conexão SSE. */
+function hasSseCapacity(maxClients = getSseMaxClients()) {
+    return clients.size < maxClients;
+}
+
 function addSseClient(res, heartbeat = null) {
     clients.add({ res, heartbeat });
 }
@@ -53,6 +67,9 @@ function closeAllSseClients() {
 }
 
 module.exports = {
+    SSE_MAX_CLIENTS_DEFAULT,
+    getSseMaxClients,
+    hasSseCapacity,
     addSseClient,
     removeByResponse,
     getSseClientCount,

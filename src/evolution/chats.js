@@ -6,6 +6,7 @@ const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 const { handleFindContacts } = require('./findContactsHelper');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 
 // ==========================================
 // CHAT E PRESENÇA (Evolution Compat)
@@ -29,7 +30,7 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
 
         const results = [];
         for (const clean of list) {
-            const [check] = await sock.onWhatsApp(clean);
+            const [check] = await cachedOnWhatsApp(sock, clean);
             if (check && check.exists) {
                 const jid = check.jid;
                 if (check.lid) {

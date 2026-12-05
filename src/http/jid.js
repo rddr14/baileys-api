@@ -1,5 +1,7 @@
 'use strict';
 
+const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
+
 /**
  * Formata um número em JID. Retorna `${clean}@g.us` para grupos e
  * `${clean}@s.whatsapp.net` para os demais. Retorna null se vazio.
@@ -31,7 +33,7 @@ async function resolveJid(sock, number, { strict = true } = {}) {
         }
         const clean = str.replace(/@.*/g, '').replace(/[^0-9]/g, '');
         try {
-            const [result] = await sock.onWhatsApp(clean);
+            const [result] = await cachedOnWhatsApp(sock, clean);
             if (result && result.exists && result.jid) {
                 return result.jid;
             }
@@ -47,7 +49,7 @@ async function resolveJid(sock, number, { strict = true } = {}) {
         throw new Error('Número inválido: informe apenas dígitos ou um JID válido.');
     }
 
-    const [result] = await sock.onWhatsApp(cleanNumber);
+    const [result] = await cachedOnWhatsApp(sock, cleanNumber);
 
     if (!result || !result.exists) {
         throw new Error(`Número ${cleanNumber} não encontrado no WhatsApp.`);

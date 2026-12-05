@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -69,12 +71,32 @@ require.cache[webhooksPath] = {
 
 // Só agora é seguro carregar os módulos de src/whatsapp/*.
 const state = require('../src/whatsapp/state');
+
+// Isola o diretório base ANTES de carregar `persistence`/`store`, que capturam
+// `BASE_DIR` no carregamento do módulo. Garante que labels/labelAssocs de teste
+// nunca vão para o repositório real.
+const ISOLATED_BASE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-wa-modules-'));
+state.BASE_DIR = ISOLATED_BASE_DIR;
+state.WEBHOOKS_FILE = path.join(ISOLATED_BASE_DIR, 'webhooks.json');
+state.SESSION_SETTINGS_FILE = path.join(ISOLATED_BASE_DIR, 'session_settings.json');
+
 const deliveryAck = require('../src/whatsapp/deliveryAck');
 const statuses = require('../src/whatsapp/statuses');
 const messages = require('../src/whatsapp/messages');
 const contacts = require('../src/whatsapp/contacts');
 const identities = require('../src/whatsapp/identities');
 const storeModule = require('../src/whatsapp/store');
+
+test.after(async () => {
+    for (const key of Object.keys(state.sessions)) delete state.sessions[key];
+    // Aguarda escritas atômicas em segundo plano (labelAssocs é fire-and-forget)
+    // concluírem antes de remover o diretório temporário.
+    const { getPendingWriteCount } = require('../src/utils/atomicWrite');
+    for (let i = 0; i < 50 && getPendingWriteCount() > 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    try { fs.rmSync(ISOLATED_BASE_DIR, { recursive: true, force: true }); } catch (_) {}
+});
 
 const TEST_SESSION = '__test_checkpoint_session__';
 

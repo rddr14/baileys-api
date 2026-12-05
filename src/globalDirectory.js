@@ -1,6 +1,7 @@
 const Database = require('better-sqlite3');
 const path = require('path');
 const { applyStandardPragmas, checkpointAndClose } = require('./utils/sqlite');
+const { applySchema } = require('./globalDirectorySchema');
 
 const DB_PATH = path.join(__dirname, '..', 'global_directory.db');
 const INVALID_NAMES = new Set([
@@ -28,37 +29,14 @@ applyStandardPragmas(db);
 db.pragma('temp_store = MEMORY');
 db.pragma('cache_size = -8000');
 
-db.exec(`
-    CREATE TABLE IF NOT EXISTS identities (
-        phone_e164 TEXT PRIMARY KEY,
-        phone_last8 TEXT,
-        jid TEXT,
-        lid TEXT,
-        crm_name TEXT,
-        crm_context TEXT,
-        addressbook_name TEXT,
-        verified_name TEXT,
-        push_name TEXT,
-        vcard_name TEXT,
-        is_business INTEGER DEFAULT 0,
-        updated_at INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS idx_identities_last8 ON identities(phone_last8);
-    CREATE INDEX IF NOT EXISTS idx_identities_lid ON identities(lid);
-
-    CREATE TABLE IF NOT EXISTS lid_pn_map (
-        lid TEXT PRIMARY KEY,
-        phone_e164 TEXT NOT NULL,
-        jid TEXT NOT NULL,
-        updated_at INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS idx_lid_pn_map_phone ON lid_pn_map(phone_e164);
-`);
+// P2-2: esquema + migração idempotente (coluna `phone_last8` em lid_pn_map e
+// índice correspondente) extraídos para `globalDirectorySchema.js`.
+applySchema(db);
 
 const stmts = {
     upsertLidMap: db.prepare(`
-        INSERT OR REPLACE INTO lid_pn_map (lid, phone_e164, jid, updated_at)
-        VALUES (?, ?, ?, ?)
+        INSERT OR REPLACE INTO lid_pn_map (lid, phone_e164, jid, phone_last8, updated_at)
+        VALUES (?, ?, ?, ?, ?)
     `),
     getPhoneByLid: db.prepare(`
         SELECT phone_e164, jid FROM lid_pn_map WHERE lid = ?
@@ -66,9 +44,10 @@ const stmts = {
     getLidByPhoneExact: db.prepare(`
         SELECT lid FROM lid_pn_map WHERE phone_e164 = ? ORDER BY updated_at DESC LIMIT 1
     `),
+    // P2-2: usa `phone_last8` (indexado) em vez de `substr(phone_e164, -8)` (table scan).
     getLidByPhoneLast8Prefix: db.prepare(`
         SELECT lid FROM lid_pn_map
-        WHERE substr(phone_e164, -8) = ? AND substr(phone_e164, 1, 4) = ?
+        WHERE phone_last8 = ? AND substr(phone_e164, 1, 4) = ?
         ORDER BY updated_at DESC LIMIT 1
     `),
     getIdentityByPhone: db.prepare(`
@@ -208,7 +187,7 @@ function recordLidMapping(lid, pnOrJid) {
     const now = Date.now();
     const jid = `${normPhone}@s.whatsapp.net`;
 
-    stmts.upsertLidMap.run(normLid, normPhone, jid, now);
+    stmts.upsertLidMap.run(normLid, normPhone, jid, last8(normPhone), now);
 
     const existing = findExistingIdentityRow(normPhone);
     if (existing) {

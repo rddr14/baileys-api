@@ -2,7 +2,13 @@ const express = require('express');
 const router = express.Router();
 const { getApiKeys, extractKey, isValidApiKey, isProduction, apiKeyAuth } = require('../apiKeyAuth');
 const { issueSseToken, consumeSseToken, SSE_TOKEN_TTL_MS } = require('../http/sseTokens');
-const { addSseClient, removeByResponse } = require('../http/sseClients');
+const {
+    addSseClient,
+    removeByResponse,
+    hasSseCapacity,
+    getSseMaxClients
+} = require('../http/sseClients');
+const { authLimiter } = require('../http/rateLimit');
 
 // ==========================================
 // 0. SSE HUB DE ATENDIMENTO EM TEMPO REAL
@@ -32,6 +38,7 @@ function broadcastAtendimentoSse(payload) {
             clientRes.write(dataStr);
         } catch (_) {
             atendimentoSseClients.delete(clientRes);
+            removeByResponse(clientRes);
         }
     }
 }
@@ -74,7 +81,7 @@ function requireSseAuth(req, res, next) {
 // Autenticada explicitamente por `apiKeyAuth()` aqui (o gate global pula esta
 // rota para não rodar o middleware duas vezes). Em produção sem chave a própria
 // `apiKeyAuth` responde HTTP 503 (fail-closed).
-router.post('/sse-token', apiKeyAuth(), (req, res) => {
+router.post('/sse-token', authLimiter, apiKeyAuth(), (req, res) => {
     const keys = getApiKeys();
     const { token, expiresAt } = issueSseToken();
     return res.json({
@@ -87,6 +94,17 @@ router.post('/sse-token', apiKeyAuth(), (req, res) => {
 });
 
 router.get('/atendimento-events/stream', requireSseAuth, (req, res) => {
+    // P2-2: limite de conexões SSE simultâneas (SSE_MAX_CLIENTS, default seguro).
+    // Responde 429 antes de abrir o stream e sem registar listeners.
+    if (!hasSseCapacity()) {
+        return res.status(429).json({
+            success: false,
+            error: 'Limite de conexões SSE simultâneas atingido.',
+            code: 'SSE_MAX_CLIENTS',
+            maxClients: getSseMaxClients()
+        });
+    }
+
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -102,9 +120,7 @@ router.get('/atendimento-events/stream', requireSseAuth, (req, res) => {
         try {
             res.write(`: heartbeat ${Date.now()}\n\n`);
         } catch (_) {
-            clearInterval(heartbeat);
-            atendimentoSseClients.delete(res);
-            removeByResponse(res);
+            cleanup();
         }
     }, 25000);
 
@@ -112,11 +128,20 @@ router.get('/atendimento-events/stream', requireSseAuth, (req, res) => {
     // encerrá-la imediatamente (sem travar em `server.close()`).
     addSseClient(res, heartbeat);
 
-    req.on('close', () => {
+    // P2-2: liberação limpa e IDEMPOTENTE no `close`/desconexão — sem vazamento
+    // de listeners (once) nem de sockets (remove do set e do rastreador).
+    let cleaned = false;
+    function cleanup() {
+        if (cleaned) return;
+        cleaned = true;
         clearInterval(heartbeat);
         atendimentoSseClients.delete(res);
         removeByResponse(res);
-    });
+    }
+
+    req.once('close', cleanup);
+    res.once('close', cleanup);
+    res.once('finish', cleanup);
 });
 
 router.post('/atendimento-events/emit', (req, res) => {

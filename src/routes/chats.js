@@ -6,6 +6,7 @@ const { resolveJid, matchPhone } = require('../http/jid');
 const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../http/messagePreview');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
 const { ValidationCollector, toSafeString } = require('../http/validation');
+const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -22,7 +23,7 @@ router.get('/:sessionId/check-number', validateSessionParam, requireConnection, 
         const sock = whatsapp.getSocket(req.params.sessionId);
         const cleanNumber = number.replace(/@.*/g, '').replace(/[^0-9]/g, '');
         if (!cleanNumber) return res.status(400).json({ error: 'Passe o parâmetro ?number=551199...' });
-        const [result] = await sock.onWhatsApp(cleanNumber);
+        const [result] = await cachedOnWhatsApp(sock, cleanNumber);
         
         if (!result || !result.exists) {
             return res.json({ success: true, exists: false, number: cleanNumber, jid: null });
@@ -41,7 +42,7 @@ router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection
         const sock = whatsapp.getSocket(req.params.sessionId);
         const store = whatsapp.getStore(req.params.sessionId);
         const cleanNumber = phone.replace(/@.*/g, '').replace(/[^0-9]/g, '');
-        const [check] = await sock.onWhatsApp(cleanNumber);
+        const [check] = await cachedOnWhatsApp(sock, cleanNumber);
 
         if (!check || !check.exists) {
             return res.json({ exists: false, jid: null, profilePicUrl: null, name: null, status: null });

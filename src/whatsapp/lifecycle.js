@@ -3,6 +3,7 @@ const { resetSessionData } = require('./persistence');
 const { createGracefulShutdown } = require('../http/shutdown');
 const { assertValidSessionId } = require('../utils/sessionId');
 const { shutdownWebhookQueue, clearWebhookSession } = require('./webhooks');
+const { clearOnWhatsAppCache } = require('../utils/onWhatsAppCache');
 const { logger } = require('../utils/logger');
 
 const { BASE_DIR, sessions, clearSessionDeliveryState, stopMemoryCacheSweep } = require('./state');
@@ -45,6 +46,8 @@ async function closeSessionResources(sessionId) {
     } catch (_) {}
 
     if (sess?.sock) {
+        // P2-2: descarta o cache de `onWhatsApp` do socket encerrado.
+        try { clearOnWhatsAppCache(sess.sock); } catch (_) {}
         try { sess.sock.ev?.removeAllListeners(); } catch (_) {}
         try { sess.sock.ws?.close(); } catch (_) {}
     }

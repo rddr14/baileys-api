@@ -6,6 +6,7 @@ const { downloadSafeBuffer } = require('../utils/ssrf');
 const { ValidationCollector, toSafeString } = require('../http/validation');
 const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, resolveQuotedOption, validateInstanceParam } = require('./shared');
+const { bulkLimiter } = require('../http/rateLimit');
 
 /**
  * P2-1: normaliza o atraso (ms) de envio. Aceita `number`/string numérica,
@@ -31,7 +32,7 @@ function readSendDelay(v, raw) {
 // ==========================================
 
 // POST /message/sendText/:instance
-router.post('/message/sendText/:instance', validateInstanceParam, requireConnection, async (req, res) => {
+router.post('/message/sendText/:instance', validateInstanceParam, requireConnection, bulkLimiter, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, text, textMessage, message, options: msgOpts, delay, typingDelay } = req.body || {};
@@ -64,7 +65,7 @@ router.post('/message/sendText/:instance', validateInstanceParam, requireConnect
 });
 
 // POST /message/sendMedia/:instance
-router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnection, async (req, res) => {
+router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnection, bulkLimiter, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, mediatype, mimetype, caption, media, fileName, delay, options: msgOpts } = req.body || {};
@@ -318,13 +319,13 @@ const handleForward = async (req, res) => {
         res.status(500).json({ status: 'ERROR', message: e.message });
     }
 };
-router.post('/message/forwardMessage/:instance', validateInstanceParam, requireConnection, handleForward);
-router.post('/message/forwardMessages/:instance', validateInstanceParam, requireConnection, handleForward);
+router.post('/message/forwardMessage/:instance', validateInstanceParam, requireConnection, bulkLimiter, handleForward);
+router.post('/message/forwardMessages/:instance', validateInstanceParam, requireConnection, bulkLimiter, handleForward);
 
 // POST /message/sendButtons/:instance (Compatível com proteção de Pix e 2FA)
 // P2-1: handler movido para `evolution/sendButtons.js` (mantém este arquivo ≤ 350 linhas).
 // O contrato HTTP é idêntico; apenas `number` passa por normalização defensiva.
-buttonsRouter.post('/message/sendButtons/:instance', validateInstanceParam, requireConnection, require('./sendButtons'));
+buttonsRouter.post('/message/sendButtons/:instance', validateInstanceParam, requireConnection, bulkLimiter, require('./sendButtons'));
 
 module.exports = {
     router,

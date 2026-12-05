@@ -3,12 +3,13 @@ const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { sendInvalid } = require('../http/validation');
 const { directorySyncMaxItems } = require('../http/validationLimits');
+const { syncLimiter } = require('../http/rateLimit');
 
 // ==========================================
 // 1. GERENCIAMENTO DE SESSÕES E DIRETÓRIO GLOBAL
 // ==========================================
 
-router.post('/directory/sync-crm', (req, res) => {
+router.post('/directory/sync-crm', syncLimiter, (req, res) => {
     try {
         const maxItems = directorySyncMaxItems();
         const body = req.body || {};

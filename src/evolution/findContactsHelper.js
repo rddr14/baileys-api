@@ -1,6 +1,7 @@
 const whatsapp = require('../whatsapp');
 const { matchPhone } = require('../http/jid');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 
 // POST ou GET /chat/findContacts/:instance (Busca de contatos por número ou nome)
 const handleFindContacts = async (req, res) => {
@@ -175,7 +176,7 @@ const handleFindContacts = async (req, res) => {
         const targetPhoneLookup = filterNumber || (/^\d{10,}$/.test(query) ? query : '');
         if (contacts.length === 0 && targetPhoneLookup && targetPhoneLookup.length >= 10 && sock) {
             try {
-                const [check] = await sock.onWhatsApp(targetPhoneLookup);
+                const [check] = await cachedOnWhatsApp(sock, targetPhoneLookup);
                 if (check && check.exists && check.jid) {
                     if (check.lid) {
                         whatsapp.globalDirectory.recordLidMapping(check.lid, check.jid);
