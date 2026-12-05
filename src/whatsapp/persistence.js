@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { BASE_DIR, WEBHOOKS_FILE, SESSION_SETTINGS_FILE, sessions } = require('./state');
+const { isValidSessionId, resolveInsideBase } = require('../utils/sessionId');
 
 function getWebhooks() {
     if (!fs.existsSync(WEBHOOKS_FILE)) return {};
@@ -147,13 +148,17 @@ function buildWebhookHeaders(secretInfo, body) {
 
 // Função para carregar labels persistidos do disco
 function getPersistedLabels(sessionId) {
-    const file = path.join(BASE_DIR, `labels_${sessionId}.json`);
+    if (!isValidSessionId(sessionId)) return {};
+    const file = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
     if (!fs.existsSync(file)) return {};
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; }
 }
 
 function savePersistedLabels(sessionId, labels) {
-    const file = path.join(BASE_DIR, `labels_${sessionId}.json`);
+    if (!isValidSessionId(sessionId)) {
+        throw new Error('sessionId inválido: labels não foram gravados.');
+    }
+    const file = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
     fs.writeFileSync(file, JSON.stringify(labels, null, 2));
 }
 

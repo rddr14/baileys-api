@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { whatsapp } = require('./shared');
+const { whatsapp, assertValidInstanceName } = require('./shared');
 
 // ==========================================
 // 1. INSTÂNCIA & SESSÕES (Evolution Compat)
@@ -47,6 +47,11 @@ router.post('/instance/create', async (req, res) => {
         const { instanceName, webhook, alwaysOnline, showOnline } = req.body;
         if (!instanceName) {
             return res.status(400).json({ error: 'instanceName é obrigatório.' });
+        }
+        try {
+            assertValidInstanceName(instanceName);
+        } catch (validationError) {
+            return res.status(400).json({ error: validationError.message });
         }
         const webhookUrl = typeof webhook === 'string' ? webhook : webhook?.url;
         if (webhookUrl) {

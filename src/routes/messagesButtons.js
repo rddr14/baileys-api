@@ -1,9 +1,10 @@
 const express = require('express');
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid } = require('../http/jid');
 const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -148,10 +149,10 @@ async function handleSendButtons(req, res) {
     }
 }
 
-buttonsRouter.post('/:sessionId/messages/buttons', requireConnection, handleSendButtons);
+buttonsRouter.post('/:sessionId/messages/buttons', validateSessionParam, requireConnection, handleSendButtons);
 
 // Rota dedicada e simplificada para Pix Copia e Cola e códigos 2FA
-buttonsRouter.post('/:sessionId/messages/copy', requireConnection, async (req, res) => {
+buttonsRouter.post('/:sessionId/messages/copy', validateSessionParam, requireConnection, async (req, res) => {
     const { number, title, body, footer, buttonText, code, protectionMode, fallbackTimeoutMs } = req.body;
     req.body = {
         number,

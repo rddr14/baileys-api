@@ -1,8 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -13,7 +14,7 @@ const requireConnection = createRequireConnection(
 // ==========================================
 
 // Lista todos os labels disponíveis no WhatsApp Business
-router.get('/:sessionId/labels', requireConnection, async (req, res) => {
+router.get('/:sessionId/labels', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const store = whatsapp.getStore(req.params.sessionId);
         let labels = Object.values(store.labels || {});
@@ -41,7 +42,7 @@ router.get('/:sessionId/labels', requireConnection, async (req, res) => {
 });
 
 // Cria uma nova etiqueta no WhatsApp Business
-router.post('/:sessionId/labels/create', requireConnection, async (req, res) => {
+router.post('/:sessionId/labels/create', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { name, color = 0, id } = req.body;
         if (!name) {
@@ -74,7 +75,7 @@ router.post('/:sessionId/labels/create', requireConnection, async (req, res) => 
 });
 
 // Exclui uma etiqueta do WhatsApp Business pelo ID
-router.delete('/:sessionId/labels/:labelId', requireConnection, async (req, res) => {
+router.delete('/:sessionId/labels/:labelId', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { labelId } = req.params;
         const sock = whatsapp.getSocket(req.params.sessionId);
@@ -100,7 +101,7 @@ router.delete('/:sessionId/labels/:labelId', requireConnection, async (req, res)
     }
 });
 
-router.post('/:sessionId/labels/chat/add', requireConnection, async (req, res) => {
+router.post('/:sessionId/labels/chat/add', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, labelId } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
@@ -113,7 +114,7 @@ router.post('/:sessionId/labels/chat/add', requireConnection, async (req, res) =
     }
 });
 
-router.post('/:sessionId/labels/chat/remove', requireConnection, async (req, res) => {
+router.post('/:sessionId/labels/chat/remove', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, labelId } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
@@ -126,7 +127,7 @@ router.post('/:sessionId/labels/chat/remove', requireConnection, async (req, res
     }
 });
 
-router.post('/:sessionId/labels/message/add', requireConnection, async (req, res) => {
+router.post('/:sessionId/labels/message/add', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, messageId, labelId } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
@@ -138,7 +139,7 @@ router.post('/:sessionId/labels/message/add', requireConnection, async (req, res
     }
 });
 
-router.post('/:sessionId/labels/message/remove', requireConnection, async (req, res) => {
+router.post('/:sessionId/labels/message/remove', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, messageId, labelId } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;

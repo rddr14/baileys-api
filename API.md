@@ -53,7 +53,8 @@ Respostas de erro de autenticação:
 | Código | Corpo |
 |--------|-------|
 | `401` | `{ "success": false, "error": "API key ausente. Envie em x-api-key ou Authorization: Bearer." }` |
-| `403` | `{ "success": false, "error": "API key inválida." }` |
+| `401` | `{ "success": false, "error": "API key inválida." }` |
+| `503` | `{ "success": false, "error": "API key não configurada no servidor..." }` (produção sem `API_KEY`/`API_KEYS`) |
 
 ### Convenções gerais
 
@@ -1068,8 +1069,8 @@ Cada sessão envia eventos POST para sua URL configurada (com assinatura opciona
 |--------|-------------|
 | `200`/`201` | Sucesso |
 | `400` | Requisição inválida (parâmetros faltando/incorretos) |
-| `401` | API key ausente (quando exigida) |
-| `403` | API key inválida |
+| `401` | API key ausente ou inválida (quando exigida) |
+| `503` | API key não configurada no servidor em `NODE_ENV=production` (fail-closed) |
 | `404` | Recurso não encontrado (sessão, QR indisponível, mensagem não cacheada) |
 | `422` | Número não encontrado no WhatsApp |
 | `500` | Erro interno / falha de envio |

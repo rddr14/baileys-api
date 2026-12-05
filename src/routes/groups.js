@@ -1,8 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -12,7 +13,7 @@ const requireConnection = createRequireConnection(
 // GRUPOS
 // ==========================================
 
-router.get('/:sessionId/groups', requireConnection, async (req, res) => {
+router.get('/:sessionId/groups', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const sock = whatsapp.getSocket(req.params.sessionId);
         let groups = [];
@@ -43,7 +44,7 @@ router.get('/:sessionId/groups', requireConnection, async (req, res) => {
 });
 
 // Detalhes completos e metadados brutos do grupo
-router.get('/:sessionId/groups/:groupJid', requireConnection, async (req, res) => {
+router.get('/:sessionId/groups/:groupJid', validateSessionParam, requireConnection, async (req, res) => {
     try {
         let { groupJid } = req.params;
         if (!groupJid.endsWith('@g.us')) groupJid += '@g.us';
@@ -72,7 +73,7 @@ router.get('/:sessionId/groups/:groupJid', requireConnection, async (req, res) =
 });
 
 // Membros / Participantes de um grupo específico
-router.get('/:sessionId/groups/:groupJid/participants', requireConnection, async (req, res) => {
+router.get('/:sessionId/groups/:groupJid/participants', validateSessionParam, requireConnection, async (req, res) => {
     try {
         let { groupJid } = req.params;
         if (!groupJid.endsWith('@g.us')) groupJid += '@g.us';
@@ -87,7 +88,7 @@ router.get('/:sessionId/groups/:groupJid/participants', requireConnection, async
     }
 });
 
-router.post('/:sessionId/groups/create', requireConnection, async (req, res) => {
+router.post('/:sessionId/groups/create', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { subject, participants } = req.body;
         if (!subject || !participants || !Array.isArray(participants)) {
@@ -104,7 +105,7 @@ router.post('/:sessionId/groups/create', requireConnection, async (req, res) => 
 });
 
 // Adicionar / Remover / Alterar participante no grupo
-router.post('/:sessionId/groups/:groupJid/participants', requireConnection, async (req, res) => {
+router.post('/:sessionId/groups/:groupJid/participants', validateSessionParam, requireConnection, async (req, res) => {
     try {
         let { groupJid } = req.params;
         const { participants, action = 'add' } = req.body;

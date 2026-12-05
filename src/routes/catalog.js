@@ -1,8 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -20,7 +21,7 @@ function resolveCatalogJid(sock, number) {
     return sock.user?.id;
 }
 
-router.post('/:sessionId/catalog', requireConnection, async (req, res) => {
+router.post('/:sessionId/catalog', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, limit = 10 } = req.body || {};
         const sock = whatsapp.getSocket(req.params.sessionId);
@@ -33,7 +34,7 @@ router.post('/:sessionId/catalog', requireConnection, async (req, res) => {
     }
 });
 
-router.post('/:sessionId/collections', requireConnection, async (req, res) => {
+router.post('/:sessionId/collections', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, limit = 20 } = req.body || {};
         const sock = whatsapp.getSocket(req.params.sessionId);
@@ -46,7 +47,7 @@ router.post('/:sessionId/collections', requireConnection, async (req, res) => {
     }
 });
 
-router.post('/:sessionId/product-create', requireConnection, async (req, res) => {
+router.post('/:sessionId/product-create', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { name, description, price, currency, originCountryCode, images = [], retailerId, url, isHidden } = req.body || {};
         if (!name || price === undefined || !currency) {
@@ -71,7 +72,7 @@ router.post('/:sessionId/product-create', requireConnection, async (req, res) =>
     }
 });
 
-router.post('/:sessionId/product-update', requireConnection, async (req, res) => {
+router.post('/:sessionId/product-update', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { productId, product } = req.body || {};
         if (!productId || !product || typeof product !== 'object') {
@@ -86,7 +87,7 @@ router.post('/:sessionId/product-update', requireConnection, async (req, res) =>
     }
 });
 
-router.post('/:sessionId/product-delete', requireConnection, async (req, res) => {
+router.post('/:sessionId/product-delete', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { productId } = req.body || {};
         const productIds = Array.isArray(productId) ? productId.map(String) : (productId ? [String(productId)] : []);

@@ -1,16 +1,16 @@
 const express = require('express');
 const router = express.Router();
 const buttonsRouter = express.Router();
-const axios = require('axios');
 const { formatJid } = require('../http/jid');
-const { whatsapp, requireConnection, resolveJid, resolveQuotedOption } = require('./shared');
+const { downloadSafeBuffer } = require('../utils/ssrf');
+const { whatsapp, requireConnection, resolveJid, resolveQuotedOption, validateInstanceParam } = require('./shared');
 
 // ==========================================
 // ENVIO DE MENSAGENS (Evolution Compat)
 // ==========================================
 
 // POST /message/sendText/:instance
-router.post('/message/sendText/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendText/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, text, textMessage, message, options: msgOpts, delay, typingDelay } = req.body;
@@ -36,7 +36,7 @@ router.post('/message/sendText/:instance', requireConnection, async (req, res) =
 });
 
 // POST /message/sendMedia/:instance
-router.post('/message/sendMedia/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, mediatype, mimetype, caption, media, fileName, delay, options: msgOpts } = req.body;
@@ -45,8 +45,8 @@ router.post('/message/sendMedia/:instance', requireConnection, async (req, res) 
 
         let buffer;
         if (media.startsWith('http://') || media.startsWith('https://')) {
-            const resp = await axios.get(media, { responseType: 'arraybuffer' });
-            buffer = Buffer.from(resp.data);
+            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+            buffer = (await downloadSafeBuffer(String(media))).buffer;
         } else {
             const base64Data = media.includes(';base64,') ? media.split(';base64,')[1] : media;
             buffer = Buffer.from(base64Data, 'base64');
@@ -86,7 +86,7 @@ router.post('/message/sendMedia/:instance', requireConnection, async (req, res) 
 });
 
 // POST /message/sendWhatsAppAudio/:instance
-router.post('/message/sendWhatsAppAudio/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendWhatsAppAudio/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, audio, delay, options: msgOpts } = req.body;
@@ -95,8 +95,8 @@ router.post('/message/sendWhatsAppAudio/:instance', requireConnection, async (re
 
         let buffer;
         if (audio.startsWith('http://') || audio.startsWith('https://')) {
-            const resp = await axios.get(audio, { responseType: 'arraybuffer' });
-            buffer = Buffer.from(resp.data);
+            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
+            buffer = (await downloadSafeBuffer(String(audio))).buffer;
         } else {
             const base64Data = audio.includes(';base64,') ? audio.split(';base64,')[1] : audio;
             buffer = Buffer.from(base64Data, 'base64');
@@ -123,7 +123,7 @@ router.post('/message/sendWhatsAppAudio/:instance', requireConnection, async (re
 });
 
 // POST /message/sendLocation/:instance
-router.post('/message/sendLocation/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendLocation/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, latitude, longitude, name, address } = req.body;
@@ -145,7 +145,7 @@ router.post('/message/sendLocation/:instance', requireConnection, async (req, re
 });
 
 // POST /message/sendContact/:instance
-router.post('/message/sendContact/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendContact/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, contact } = req.body;
@@ -171,7 +171,7 @@ router.post('/message/sendContact/:instance', requireConnection, async (req, res
 });
 
 // POST /message/sendPoll/:instance
-router.post('/message/sendPoll/:instance', requireConnection, async (req, res) => {
+router.post('/message/sendPoll/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { number, name, values, selectableCount } = req.body;
@@ -192,7 +192,7 @@ router.post('/message/sendPoll/:instance', requireConnection, async (req, res) =
 });
 
 // POST /message/reaction/:instance
-router.post('/message/reaction/:instance', requireConnection, async (req, res) => {
+router.post('/message/reaction/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
         const { reaction, key } = req.body;
@@ -241,11 +241,11 @@ const handleForward = async (req, res) => {
         res.status(500).json({ status: 'ERROR', message: e.message });
     }
 };
-router.post('/message/forwardMessage/:instance', requireConnection, handleForward);
-router.post('/message/forwardMessages/:instance', requireConnection, handleForward);
+router.post('/message/forwardMessage/:instance', validateInstanceParam, requireConnection, handleForward);
+router.post('/message/forwardMessages/:instance', validateInstanceParam, requireConnection, handleForward);
 
 // POST /message/sendButtons/:instance (Compatível com proteção de Pix e 2FA)
-buttonsRouter.post('/message/sendButtons/:instance', requireConnection, async (req, res) => {
+buttonsRouter.post('/message/sendButtons/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
         const { instance } = req.params;

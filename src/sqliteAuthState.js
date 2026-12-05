@@ -2,6 +2,7 @@ const Database = require('better-sqlite3');
 const fs = require('fs');
 const path = require('path');
 const { initAuthCreds, BufferJSON, proto } = require('@whiskeysockets/baileys');
+const { assertValidSessionId, resolveInsideBase } = require('./utils/sessionId');
 
 const PREFIX = 'auth_info_baileys_';
 const DEFAULT_BASE_DIR = path.join(__dirname, '..');
@@ -12,7 +13,7 @@ const fixKey = (name) => name?.replace(/\//g, '__')?.replace(/:/g, '-');
  * Abre e configura o banco SQLite de uma sessão em modo WAL.
  */
 function openSessionDatabase(sessionId, baseDir = DEFAULT_BASE_DIR) {
-    const dbPath = path.join(baseDir, `${PREFIX}${sessionId}.db`);
+    const dbPath = resolveSessionDbPath(sessionId, baseDir);
     const db = new Database(dbPath);
 
     db.pragma('journal_mode = WAL');
@@ -277,17 +278,26 @@ function listSavedSessionIds(baseDir = DEFAULT_BASE_DIR) {
 }
 
 /**
+ * Resolve o caminho do banco SQLite da sessão validando o identificador
+ * (P0-1) e mantendo o arquivo dentro de `baseDir` (sem path traversal).
+ */
+function resolveSessionDbPath(sessionId, baseDir = DEFAULT_BASE_DIR) {
+    assertValidSessionId(sessionId);
+    return resolveInsideBase(baseDir, `${PREFIX}${sessionId}.db`);
+}
+
+/**
  * Remove o banco SQLite (.db, -wal, -shm) e eventual pasta legada de uma sessão.
  */
 function deleteSQLiteSession(sessionId, baseDir = DEFAULT_BASE_DIR) {
-    const dbBase = path.join(baseDir, `${PREFIX}${sessionId}.db`);
+    const dbBase = resolveSessionDbPath(sessionId, baseDir);
+    const legacyDir = resolveInsideBase(baseDir, `${PREFIX}${sessionId}`);
     for (const filePath of [dbBase, `${dbBase}-wal`, `${dbBase}-shm`]) {
         if (fs.existsSync(filePath)) {
             fs.rmSync(filePath, { force: true });
         }
     }
 
-    const legacyDir = path.join(baseDir, `${PREFIX}${sessionId}`);
     if (fs.existsSync(legacyDir)) {
         fs.rmSync(legacyDir, { recursive: true, force: true });
     }
@@ -296,5 +306,6 @@ function deleteSQLiteSession(sessionId, baseDir = DEFAULT_BASE_DIR) {
 module.exports = {
     useSQLiteAuthState,
     listSavedSessionIds,
-    deleteSQLiteSession
+    deleteSQLiteSession,
+    resolveSessionDbPath
 };

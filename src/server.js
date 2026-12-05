@@ -1,48 +1,24 @@
 require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-const routes = require('./routes');
-const evolutionRoutes = require('./evolutionRoutes');
-const whatsapp = require('./whatsapp');
-const { apiKeyAuth, getApiKeys } = require('./apiKeyAuth');
 const fs = require('fs');
+const { createApp } = require('./app');
+const whatsapp = require('./whatsapp');
+const { logProductionApiKeyStatus } = require('./apiKeyAuth');
+const { warnIfCorsUnconfigured } = require('./http/cors');
+const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
 
-const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Garante que o diretório de uploads existe
-if (!fs.existsSync('uploads')) {
-    fs.mkdirSync('uploads');
+const UPLOADS_DIR = getUploadsDir();
+if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-// Middlewares
-app.use(cors());
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ extended: true, limit: '100mb' }));
+// Avisos/erros críticos de configuração no boot (P0-3).
+logProductionApiKeyStatus();
+warnIfCorsUnconfigured();
 
-// Roteamento
-app.use(express.static(path.join(__dirname, '../public')));
-
-// Health check sempre aberto (não exige API key)
-app.get('/health', (req, res) => {
-    res.json({ success: true, status: 'ok', apiKeyRequired: getApiKeys().length > 0 });
-});
-
-// Rota amigável para a Documentação RESTful
-app.get('/docs', (req, res) => {
-    res.sendFile(path.join(__dirname, '../public/docs.html'));
-});
-
-// Autenticação por API key (só aplica se houver chave cadastrada).
-// /health e /docs são declarados antes deste middleware, portanto ficam abertos.
-const requireApiKey = apiKeyAuth();
-
-app.use('/api', requireApiKey, routes);
-
-// Camada de compatibilidade 100% com Evolution API v2 (atende rotas como /group/fetchAllGroups/..., /message/sendText/..., etc)
-app.use(requireApiKey, evolutionRoutes);
-app.use('/api', evolutionRoutes);
+const app = createApp();
 
 // Iniciando as conexões ativas com WhatsApp
 console.log('Procurando sessões ativas no disco...');
@@ -56,6 +32,11 @@ for (const sessionId of savedSessionIds) {
 
 if (savedSessionIds.length === 0) {
     console.log('Nenhuma sessão salva encontrada. Chame a rota /api/:sessionId/start para começar.');
+}
+
+// GC de uploads órfãos (nunca em NODE_ENV=test). `setInterval(...).unref()` interno.
+if (process.env.NODE_ENV !== 'test') {
+    startUploadsGc({ dir: UPLOADS_DIR });
 }
 
 app.listen(PORT, () => {

@@ -1,17 +1,18 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid, matchPhone } = require('../http/jid');
 const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../http/messagePreview');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
 );
 
 // Verifica se um número existe no WhatsApp e retorna o JID correto
-router.get('/:sessionId/check-number', requireConnection, async (req, res) => {
+router.get('/:sessionId/check-number', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number } = req.query;
         if (!number) return res.status(400).json({ error: 'Passe o parâmetro ?number=551199...' });
@@ -31,7 +32,7 @@ router.get('/:sessionId/check-number', requireConnection, async (req, res) => {
 });
 
 // Perfil e foto de perfil por número (compatibilidade BaileysApiService e WppConnect)
-router.get('/:sessionId/profile/:phone', requireConnection, async (req, res) => {
+router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { phone } = req.params;
         const sock = whatsapp.getSocket(req.params.sessionId);
@@ -119,7 +120,7 @@ router.get('/:sessionId/profile/:phone', requireConnection, async (req, res) => 
 
 const listRouter = express.Router();
 
-listRouter.get('/:sessionId/chats', requireConnection, (req, res) => {
+listRouter.get('/:sessionId/chats', validateSessionParam, requireConnection, (req, res) => {
     const store = whatsapp.getStore(req.params.sessionId);
     const chats = Object.values(store.chats || {}).map((chat) => {
         const jid = chat.id;
@@ -149,7 +150,7 @@ listRouter.get('/:sessionId/chats', requireConnection, (req, res) => {
     res.json({ success: true, chats });
 });
 
-listRouter.post('/:sessionId/chats/mark-unread', requireConnection, async (req, res) => {
+listRouter.post('/:sessionId/chats/mark-unread', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, chat } = req.body || {};
         const target = chat || number;
@@ -171,7 +172,7 @@ listRouter.post('/:sessionId/chats/mark-unread', requireConnection, async (req, 
     }
 });
 
-listRouter.post('/:sessionId/chats/fetch-history', requireConnection, async (req, res) => {
+listRouter.post('/:sessionId/chats/fetch-history', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { jid, count } = req.body || {};
         if (!jid) {
@@ -184,7 +185,7 @@ listRouter.post('/:sessionId/chats/fetch-history', requireConnection, async (req
     }
 });
 
-listRouter.get('/:sessionId/contacts', requireConnection, (req, res) => {
+listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, (req, res) => {
     try {
         const store = whatsapp.getStore(req.params.sessionId);
         const search = (req.query.search || req.query.query || '').trim().toLowerCase();
@@ -286,7 +287,7 @@ listRouter.get('/:sessionId/contacts', requireConnection, (req, res) => {
     }
 });
 
-listRouter.post('/:sessionId/contacts/update', requireConnection, (req, res) => {
+listRouter.post('/:sessionId/contacts/update', validateSessionParam, requireConnection, (req, res) => {
     try {
         const { number, name, pushName } = req.body;
         if (!number || (!name && !pushName)) {
@@ -299,7 +300,7 @@ listRouter.post('/:sessionId/contacts/update', requireConnection, (req, res) => 
     }
 });
 
-listRouter.post('/:sessionId/contacts/sync', requireConnection, async (req, res) => {
+listRouter.post('/:sessionId/contacts/sync', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const result = await whatsapp.resyncSessionContacts(req.params.sessionId);
         res.json({ success: true, result });
@@ -308,7 +309,7 @@ listRouter.post('/:sessionId/contacts/sync', requireConnection, async (req, res)
     }
 });
 
-listRouter.post('/:sessionId/contacts/save-device', requireConnection, async (req, res) => {
+listRouter.post('/:sessionId/contacts/save-device', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { phone, name } = req.body || {};
         if (!phone || !name) {

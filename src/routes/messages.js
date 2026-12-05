@@ -1,9 +1,11 @@
 const express = require('express');
 const fs = require('fs');
 const whatsapp = require('../whatsapp');
-const { createRequireConnection, upload } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
 const { resolveJid } = require('../http/jid');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -15,7 +17,7 @@ const requireConnection = createRequireConnection(
 
 const textMediaRouter = express.Router();
 
-textMediaRouter.post('/:sessionId/messages/text', requireConnection, async (req, res) => {
+textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, message, quotedId, typingDelay } = req.body;
         if (!number || !message) {
@@ -65,7 +67,7 @@ textMediaRouter.post('/:sessionId/messages/text', requireConnection, async (req,
     }
 });
 
-textMediaRouter.post('/:sessionId/messages/media', upload.single('file'), requireConnection, async (req, res) => {
+textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, requireConnection, uploadSingle('file'), async (req, res) => {
     try {
         const { number, caption, type, quotedId, ptt, base64 } = req.body;
         const file = req.file;
@@ -98,7 +100,6 @@ textMediaRouter.post('/:sessionId/messages/media', upload.single('file'), requir
             buffer = fs.readFileSync(file.path);
             mimetype = file.mimetype;
             fileName = file.originalname;
-            fs.unlinkSync(file.path);
         }
         
         const messagePayload = {};
@@ -138,6 +139,9 @@ textMediaRouter.post('/:sessionId/messages/media', upload.single('file'), requir
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao enviar mídia.' });
+    } finally {
+        // Garante remoção do temporário mesmo em erro de validação/envio.
+        cleanupRequestUploads(req);
     }
 });
 
@@ -146,7 +150,7 @@ textMediaRouter.post('/:sessionId/messages/media', upload.single('file'), requir
 
 const presenceRouter = express.Router();
 
-presenceRouter.post('/:sessionId/presence', requireConnection, async (req, res) => {
+presenceRouter.post('/:sessionId/presence', validateSessionParam, requireConnection, async (req, res) => {
     const startTime = Date.now();
     try {
         const { number, action = 'composing', duration, wait = false } = req.body;
@@ -203,7 +207,7 @@ presenceRouter.post('/:sessionId/presence', requireConnection, async (req, res) 
 
 const restRouter = express.Router();
 
-restRouter.post('/:sessionId/messages/location', requireConnection, async (req, res) => {
+restRouter.post('/:sessionId/messages/location', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, lat, lng, name, address } = req.body;
         if (!number || lat === undefined || lng === undefined) {
@@ -230,7 +234,7 @@ restRouter.post('/:sessionId/messages/location', requireConnection, async (req, 
 });
 
 // Envia enquete interativa
-restRouter.post('/:sessionId/messages/poll', requireConnection, async (req, res) => {
+restRouter.post('/:sessionId/messages/poll', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, name, values, selectableCount = 1 } = req.body;
         if (!number || !name || !Array.isArray(values) || values.length < 2) {
@@ -257,7 +261,7 @@ restRouter.post('/:sessionId/messages/poll', requireConnection, async (req, res)
 });
 
 // Envia vCard / Cartão de contato
-restRouter.post('/:sessionId/messages/contact', requireConnection, async (req, res) => {
+restRouter.post('/:sessionId/messages/contact', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, contactName, contactPhone } = req.body;
         if (!number || !contactName || !contactPhone) {
@@ -284,7 +288,7 @@ restRouter.post('/:sessionId/messages/contact', requireConnection, async (req, r
     }
 });
 
-restRouter.post('/:sessionId/messages/react', requireConnection, async (req, res) => {
+restRouter.post('/:sessionId/messages/react', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, messageId, emoji } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
@@ -299,7 +303,7 @@ restRouter.post('/:sessionId/messages/react', requireConnection, async (req, res
     }
 });
 
-restRouter.post('/:sessionId/messages/read', requireConnection, async (req, res) => {
+restRouter.post('/:sessionId/messages/read', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, messageId } = req.body;
         const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
@@ -312,7 +316,7 @@ restRouter.post('/:sessionId/messages/read', requireConnection, async (req, res)
     }
 });
 
-restRouter.get('/:sessionId/messages/download-media/:messageId', requireConnection, async (req, res) => {
+restRouter.get('/:sessionId/messages/download-media/:messageId', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const buffer = await whatsapp.downloadMedia(req.params.sessionId, req.params.messageId);
         const meta = whatsapp.getMessageMetadata(req.params.sessionId, req.params.messageId);

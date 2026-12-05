@@ -1,8 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
-const { createRequireConnection } = require('../http/middlewares');
+const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { assertSafeWebhookUrl } = require('../utils/ssrf');
 
+const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
@@ -18,7 +20,7 @@ router.get('/sessions', (req, res) => {
 });
 
 // Inicia (ou reinicia) uma sessão
-router.post('/:sessionId/start', async (req, res) => {
+router.post('/:sessionId/start', validateSessionParam, async (req, res) => {
     try {
         await whatsapp.connectToWhatsApp(req.params.sessionId);
         res.json({ success: true, message: `Sessão ${req.params.sessionId} iniciada.` });
@@ -28,13 +30,13 @@ router.post('/:sessionId/start', async (req, res) => {
 });
 
 // Status da Sessão
-router.get('/:sessionId/status', (req, res) => {
+router.get('/:sessionId/status', validateSessionParam, (req, res) => {
     const status = whatsapp.getStatus(req.params.sessionId);
     res.json({ success: true, status });
 });
 
 // Retorna o QR Code em Base64
-router.get('/:sessionId/qr', (req, res) => {
+router.get('/:sessionId/qr', validateSessionParam, (req, res) => {
     const qrCode = whatsapp.getQrCode(req.params.sessionId);
     if (qrCode) {
         res.json({ success: true, qrCodeBase64: qrCode });
@@ -44,7 +46,7 @@ router.get('/:sessionId/qr', (req, res) => {
 });
 
 // Logout da Sessão
-router.post('/:sessionId/logout', requireConnection, async (req, res) => {
+router.post('/:sessionId/logout', validateSessionParam, requireConnection, async (req, res) => {
     try {
         await whatsapp.logout(req.params.sessionId);
         res.json({ success: true, message: 'Dispositivo desconectado com sucesso.' });
@@ -54,7 +56,7 @@ router.post('/:sessionId/logout', requireConnection, async (req, res) => {
 });
 
 // Apaga totalmente a sessão (Delete file)
-router.delete('/:sessionId/session', async (req, res) => {
+router.delete('/:sessionId/session', validateSessionParam, async (req, res) => {
     try {
         await whatsapp.resetSession(req.params.sessionId);
         res.json({ success: true, message: 'Sessão apagada completamente. Reinicie para escanear.' });
@@ -67,7 +69,7 @@ router.delete('/:sessionId/session', async (req, res) => {
 // 2. GERENCIAMENTO DE WEBHOOKS
 // ==========================================
 
-router.get('/:sessionId/webhook', (req, res) => {
+router.get('/:sessionId/webhook', validateSessionParam, (req, res) => {
     const url = whatsapp.getWebhook(req.params.sessionId);
     const secretInfo = whatsapp.getWebhookSecret(req.params.sessionId);
     res.json({
@@ -78,19 +80,24 @@ router.get('/:sessionId/webhook', (req, res) => {
     });
 });
 
-router.post('/:sessionId/webhook', (req, res) => {
+router.post('/:sessionId/webhook', validateSessionParam, async (req, res) => {
     const { url, secret, signMode } = req.body;
     if (!url) return res.status(400).json({ error: 'A URL do webhook é obrigatória' });
+    try {
+        await assertSafeWebhookUrl(url); // anti-SSRF (metadata sempre; privados só via allowlist)
+    } catch (error) {
+        return res.status(400).json({ error: error.message || 'URL de webhook não permitida.' });
+    }
     whatsapp.setWebhook(req.params.sessionId, url, secret, { signMode });
     res.json({ success: true, message: 'Webhook configurado com sucesso' });
 });
 
-router.delete('/:sessionId/webhook', (req, res) => {
+router.delete('/:sessionId/webhook', validateSessionParam, (req, res) => {
     whatsapp.deleteWebhook(req.params.sessionId);
     res.json({ success: true, message: 'Webhook removido com sucesso' });
 });
 
-router.get('/:sessionId/online-status', (req, res) => {
+router.get('/:sessionId/online-status', validateSessionParam, (req, res) => {
     try {
         res.json({ success: true, showOnline: whatsapp.getOnlineStatus(req.params.sessionId) });
     } catch (error) {
@@ -98,7 +105,7 @@ router.get('/:sessionId/online-status', (req, res) => {
     }
 });
 
-router.put('/:sessionId/online-status', async (req, res) => {
+router.put('/:sessionId/online-status', validateSessionParam, async (req, res) => {
     const { showOnline } = req.body;
     if (typeof showOnline !== 'boolean') {
         return res.status(400).json({ error: '"showOnline" deve ser true ou false.' });
@@ -119,7 +126,7 @@ router.put('/:sessionId/online-status', async (req, res) => {
 
 const buttonSettingsRouter = express.Router();
 
-buttonSettingsRouter.get('/:sessionId/button-settings', (req, res) => {
+buttonSettingsRouter.get('/:sessionId/button-settings', validateSessionParam, (req, res) => {
     try {
         res.json({ success: true, ...whatsapp.getButtonSettings(req.params.sessionId) });
     } catch (error) {
@@ -127,7 +134,7 @@ buttonSettingsRouter.get('/:sessionId/button-settings', (req, res) => {
     }
 });
 
-buttonSettingsRouter.put('/:sessionId/button-settings', (req, res) => {
+buttonSettingsRouter.put('/:sessionId/button-settings', validateSessionParam, (req, res) => {
     try {
         const { mode, fallbackTimeoutMs } = req.body;
         const updated = whatsapp.setButtonSettings(req.params.sessionId, { mode, fallbackTimeoutMs });

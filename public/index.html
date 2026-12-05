@@ -680,6 +680,7 @@
             
             <div class="header-actions">
                 <a href="/docs" target="_blank" class="btn-header" style="text-decoration:none; display:inline-flex; align-items:center; gap:0.4rem;">📖 API Docs (REST)</a>
+                <button class="btn-header" onclick="configureApiKey()" title="Configurar a API Key usada pelo painel">🔑 API Key</button>
                 <button class="btn-header" onclick="loadSessionsList()">🔄 Atualizar</button>
                 <button class="btn-header primary" onclick="openNewSessionModal()">➕ Nova Sessão</button>
             </div>
@@ -1129,8 +1130,137 @@
 
     <script>
         const API_BASE = '/api';
+        const API_KEY_STORAGE = 'baileys_api_key';
         let currentSessionId = null;
         let statusPollInterval = null;
+        let atendimentoEventSource = null;
+        let sseReconnectDelay = 5000;
+
+        // ==========================================
+        // API KEY DO PAINEL (header x-api-key)
+        // ==========================================
+
+        function getApiKey() {
+            try {
+                return localStorage.getItem(API_KEY_STORAGE) || '';
+            } catch (_) {
+                return '';
+            }
+        }
+
+        function setApiKey(key) {
+            try {
+                if (key) localStorage.setItem(API_KEY_STORAGE, key);
+                else localStorage.removeItem(API_KEY_STORAGE);
+            } catch (_) { /* localStorage indisponível */ }
+        }
+
+        function apiHeaders(extra) {
+            const headers = Object.assign({}, extra || {});
+            const key = getApiKey();
+            if (key && !headers['x-api-key'] && !headers['X-Api-Key']) {
+                headers['x-api-key'] = key;
+            }
+            return headers;
+        }
+
+        // Wrapper de fetch que injeta a API Key configurada no painel.
+        // Sem chave (dev), as requisições seguem idênticas ao comportamento antigo.
+        function apiFetch(url, options) {
+            const opts = Object.assign({}, options || {});
+            opts.headers = apiHeaders(opts.headers);
+            return window.fetch(url, opts);
+        }
+
+        function configureApiKey() {
+            const current = getApiKey();
+            const entered = window.prompt(
+                'API Key do painel (header x-api-key). Deixe vazio para remover.',
+                current
+            );
+            if (entered === null) return;
+            setApiKey(entered.trim());
+            showToast(entered.trim() ? 'API Key salva.' : 'API Key removida.');
+            loadSessionsList();
+            connectAtendimentoSse();
+        }
+
+        async function maybeRequestApiKey() {
+            if (getApiKey()) return;
+            try {
+                // /health é público e informa se a API exige chave.
+                const res = await window.fetch(`${API_BASE}/health`);
+                const data = await res.json();
+                if (!data.apiKeyRequired) return;
+                const entered = window.prompt('Esta API exige API Key. Informe a chave (x-api-key):', '');
+                if (entered && entered.trim()) setApiKey(entered.trim());
+            } catch (_) { /* API indisponível: segue e mostra o erro nas chamadas */ }
+        }
+
+        // ==========================================
+        // SSE DE ATENDIMENTO (token efêmero de uso único)
+        // ==========================================
+
+        async function requestSseToken() {
+            const res = await apiFetch(`${API_BASE}/sse-token`, { method: 'POST' });
+            if (!res.ok) {
+                const errorBody = await res.json().catch(() => ({}));
+                throw new Error(errorBody.error || `HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            return data.token || null;
+        }
+
+        async function connectAtendimentoSse() {
+            if (atendimentoEventSource) {
+                try { atendimentoEventSource.close(); } catch (_) {}
+                atendimentoEventSource = null;
+            }
+
+            // Em dev sem API key o endpoint também emite token; se a rota não
+            // existir (backend antigo), cai no stream sem token de forma transparente.
+            let token = null;
+            try {
+                token = await requestSseToken();
+            } catch (err) {
+                console.warn('[SSE] token indisponível, tentando conexão sem token:', err.message);
+            }
+
+            const streamUrl = token
+                ? `${API_BASE}/atendimento-events/stream?sseToken=${encodeURIComponent(token)}`
+                : `${API_BASE}/atendimento-events/stream`;
+
+            let es;
+            try {
+                es = new EventSource(streamUrl);
+            } catch (err) {
+                console.warn('[SSE] EventSource indisponível:', err.message);
+                return;
+            }
+            atendimentoEventSource = es;
+
+            es.addEventListener('atendimento', (event) => {
+                try {
+                    window.dispatchEvent(new CustomEvent('baileys:atendimento', {
+                        detail: JSON.parse(event.data)
+                    }));
+                } catch (_) { /* payload inválido não deve derrubar o painel */ }
+            });
+
+            es.onopen = () => {
+                sseReconnectDelay = 5000;
+            };
+
+            // Token é de uso único: reconecta sempre solicitando um novo token.
+            es.onerror = () => {
+                try { es.close(); } catch (_) {}
+                if (atendimentoEventSource !== es) return;
+                atendimentoEventSource = null;
+                const delay = sseReconnectDelay;
+                sseReconnectDelay = Math.min(sseReconnectDelay * 2, 30000);
+                window.setTimeout(connectAtendimentoSse, delay);
+            };
+        }
 
         // ==========================================
         // CONSTRUTOR DINÂMICO DE BOTÕES & PRESETS
@@ -1288,7 +1418,7 @@
             container.innerHTML = '<div class="loader" style="margin: 2rem auto;"></div>';
 
             try {
-                const res = await fetch(`${API_BASE}/sessions`);
+                const res = await apiFetch(`${API_BASE}/sessions`);
                 const data = await res.json();
                 const sessions = data.sessions || [];
 
@@ -1392,7 +1522,7 @@
 
             closeNewSessionModal();
             try {
-                await fetch(`${API_BASE}/${id}/start`, { method: 'POST' });
+                await apiFetch(`${API_BASE}/${id}/start`, { method: 'POST' });
                 showToast(`Sessão "${id}" inicializada!`);
                 openSession(id);
             } catch (e) {
@@ -1407,7 +1537,7 @@
         async function checkStatus() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/status`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/status`);
                 const data = await res.json();
                 
                 const badge = document.getElementById('statusBadge');
@@ -1442,7 +1572,7 @@
         async function loadQr() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/qr`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/qr`);
                 const data = await res.json();
                 
                 const qrImage = document.getElementById('qrImage');
@@ -1461,7 +1591,7 @@
         async function startSession() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/start`, { method: 'POST' });
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/start`, { method: 'POST' });
                 const data = await res.json();
                 if (data.success) {
                     showToast('Comando de conexão enviado!');
@@ -1477,7 +1607,7 @@
         async function logoutSession() {
             if (!confirm(`Deseja desconectar e resetar as credenciais da sessão "${currentSessionId}"?`)) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/session`, { method: 'DELETE' });
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/session`, { method: 'DELETE' });
                 const data = await res.json();
                 showToast(data.message || 'Sessão resetada');
                 checkStatus();
@@ -1493,7 +1623,7 @@
         async function loadButtonProtectionSettings() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/button-settings`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/button-settings`);
                 if (!res.ok) return;
                 const data = await res.json();
                 if (data.mode) document.getElementById('sessionButtonMode').value = data.mode;
@@ -1507,7 +1637,7 @@
             const fallbackTimeoutMs = parseInt(document.getElementById('sessionFallbackTimeout').value, 10) || 12000;
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/button-settings`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/button-settings`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ mode, fallbackTimeoutMs })
@@ -1555,7 +1685,7 @@
                 if (!message) return showToast('Preencha a mensagem de texto', true);
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/text`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/text`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ number, message, typingDelay })
@@ -1606,7 +1736,7 @@
                 }
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/buttons`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/buttons`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ number, title, body, footer, buttons, protectionMode })
@@ -1637,7 +1767,7 @@
                 if (caption) formData.append('caption', caption);
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/media`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/media`, {
                         method: 'POST',
                         body: formData
                     });
@@ -1667,7 +1797,7 @@
                 if (values.length < 2) return showToast('Preencha ao menos 2 opções de resposta', true);
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/poll`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/poll`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ number, name, values, selectableCount })
@@ -1689,7 +1819,7 @@
                 if (!contactName || !contactPhone) return showToast('Preencha nome e número do contato', true);
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/contact`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/contact`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ number, contactName, contactPhone })
@@ -1714,7 +1844,7 @@
                 if (isNaN(lat) || isNaN(lng)) return showToast('Informe valores válidos para Latitude e Longitude', true);
 
                 try {
-                    const res = await fetch(`${API_BASE}/${currentSessionId}/messages/location`, {
+                    const res = await apiFetch(`${API_BASE}/${currentSessionId}/messages/location`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ number, lat, lng, name: locName, address })
@@ -1744,7 +1874,7 @@
             select.innerHTML = '<option value="">Carregando grupos...</option>';
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/groups`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/groups`);
                 const data = await res.json();
                 printConsole(data);
 
@@ -1790,7 +1920,7 @@
             listContainer.innerHTML = '<div class="loader" style="margin: 1rem auto;"></div>';
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/groups/${encodeURIComponent(groupJid)}/participants`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/groups/${encodeURIComponent(groupJid)}/participants`);
                 const data = await res.json();
                 printConsole(data);
 
@@ -1839,7 +1969,7 @@
             if (!number) return showToast('Informe o número para adicionar ao grupo', true);
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/groups/${encodeURIComponent(groupJid)}/participants`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/groups/${encodeURIComponent(groupJid)}/participants`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -1879,7 +2009,7 @@
             detailsDiv.textContent = 'Consultando rede do WhatsApp...';
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/profile/${encodeURIComponent(phone)}`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/profile/${encodeURIComponent(phone)}`);
                 const data = await res.json();
                 printConsole(data);
 
@@ -1921,7 +2051,7 @@
         async function loadOnlineStatus() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/online-status`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/online-status`);
                 const data = await res.json();
                 if (!res.ok) return;
                 document.getElementById('showOnlineStatus').checked = data.showOnline === true;
@@ -1931,7 +2061,7 @@
         async function saveOnlineStatus() {
             const showOnline = document.getElementById('showOnlineStatus').checked;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/online-status`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/online-status`, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ showOnline })
@@ -1947,7 +2077,7 @@
         async function loadWebhook() {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/webhook`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/webhook`);
                 const data = await res.json();
                 document.getElementById('webhookUrl').value = data.webhookUrl || '';
             } catch (e) {}
@@ -1957,7 +2087,7 @@
             e.preventDefault();
             const url = document.getElementById('webhookUrl').value;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/webhook`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/webhook`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ url })
@@ -1972,7 +2102,7 @@
         async function deleteWebhook() {
             if (!confirm('Remover webhook desta sessão?')) return;
             try {
-                await fetch(`${API_BASE}/${currentSessionId}/webhook`, { method: 'DELETE' });
+                await apiFetch(`${API_BASE}/${currentSessionId}/webhook`, { method: 'DELETE' });
                 document.getElementById('webhookUrl').value = '';
                 showToast('Webhook Removido!');
             } catch (e) {
@@ -1991,7 +2121,7 @@
         async function fetchData(endpoint) {
             if (!currentSessionId) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/${endpoint}`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/${endpoint}`);
                 const data = await res.json();
                 printConsole(data);
             } catch (e) {
@@ -2003,7 +2133,7 @@
             if (!currentSessionId) return;
             document.getElementById('labelsGrid').innerHTML = '<div class="loader"></div>';
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/labels`);
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/labels`);
                 const data = await res.json();
                 document.getElementById('labelsOutput').textContent = JSON.stringify(data, null, 2);
 
@@ -2050,7 +2180,7 @@
             if (!name) return showToast('Informe o nome da etiqueta', true);
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/labels/create`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/labels/create`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name, color })
@@ -2072,7 +2202,7 @@
         async function deleteLabel(labelId, labelName) {
             if (!confirm(`Tem certeza que deseja apagar a etiqueta "${labelName || labelId}"?`)) return;
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/labels/${labelId}`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/labels/${labelId}`, {
                     method: 'DELETE'
                 });
                 const data = await res.json();
@@ -2094,7 +2224,7 @@
             if (!number || !labelId) return showToast('Preencha número e ID da etiqueta', true);
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/labels/chat/add`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/labels/chat/add`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ number, labelId })
@@ -2114,7 +2244,7 @@
             if (!number || !labelId) return showToast('Preencha número e ID da etiqueta', true);
 
             try {
-                const res = await fetch(`${API_BASE}/${currentSessionId}/labels/chat/remove`, {
+                const res = await apiFetch(`${API_BASE}/${currentSessionId}/labels/chat/remove`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ number, labelId })
@@ -2128,14 +2258,16 @@
             }
         }
 
-        window.onload = () => {
+        window.onload = async () => {
             applyButtonPreset('pix');
+            await maybeRequestApiKey();
             const hash = window.location.hash.replace('#', '');
             if (hash) {
                 openSession(hash);
             } else {
                 goHome();
             }
+            connectAtendimentoSse();
         };
     </script>
 </body>
