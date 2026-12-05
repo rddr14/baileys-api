@@ -13,8 +13,8 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp.js` | 32 | Fachada fina: apenas importa e reexporta os módulos de `src/whatsapp/*` (incluindo `globalDirectory`). |
 | `src/whatsapp/connection.js` | 248 | Conexão/socket: `connectToWhatsApp`, cache de versão WA, `installStatusStanzaAck`, getters (`getSocket`, `getStatus`, `getQrCode`, `getStore`, `getSavedSessionIds`, `getAllSessions`). |
 | `src/whatsapp/connectionHandler.js` | 133 | Handler de `connection.update` (QR, close/open, reconexão com backoff) e helpers (`getDisconnectReasonName`, `computeReconnectDelayMs`). Durante shutdown (`isSessionShuttingDown`) suprime reconexão/reset. |
-| `src/whatsapp/lifecycle.js` | 116 | Ciclo de vida: `logout`, `resetSession` (401/loggedOut — fecha socket+SQLite e apaga SÓ o SQLite de auth, preservando webhooks/settings/labels), `deleteSession` (exclusão definitiva: apaga auth + `webhooks.json`/`session_settings.json`/`labels_<id>.json`), `gracefulShutdown` (controlador idempotente, `setShutdownHandler`), `isSessionShuttingDown`/`isShuttingDown` e listeners únicos de `SIGINT`/`SIGTERM`. |
-| `src/http/shutdown.js` | 142 | Shutdown gracioso testável (P1-1): `createGracefulShutdown({ sessions, getServer, stopTimers, closeGlobalDirectory, exit, ... })` — marca shutdown, para timers, encerra SSE, `server.close()`, fecha sockets Baileys sem reset/reconexão, checkpoint+close dos SQLite e timeout de segurança (~10s, `unref`) que força `exit(1)`; saída graciosa `exit(0)` é injetada (sem `process.exit` na lógica). |
+| `src/whatsapp/lifecycle.js` | 122 | Ciclo de vida: `logout`, `resetSession` (401/loggedOut — fecha socket+SQLite e apaga SÓ o SQLite de auth, preservando webhooks/settings/labels), `deleteSession` (exclusão definitiva: apaga auth + `webhooks.json`/`session_settings.json`/`labels_<id>.json` + métricas em memória da sessão via `clearWebhookSession`), `gracefulShutdown` (controlador idempotente, `setShutdownHandler`), `isSessionShuttingDown`/`isShuttingDown` e listeners únicos de `SIGINT`/`SIGTERM`. Para a fila de webhooks no shutdown (P1-2). |
+| `src/http/shutdown.js` | 151 | Shutdown gracioso testável (P1-1/P1-2): `createGracefulShutdown({ sessions, getServer, stopTimers, stopWebhookQueue, closeGlobalDirectory, exit, ... })` — marca shutdown, para timers, **para a fila de webhooks (cancela retries pendentes)**, encerra SSE, `server.close()`, fecha sockets Baileys sem reset/reconexão, checkpoint+close dos SQLite e timeout de segurança (~10s, `unref`) que força `exit(1)`; saída graciosa `exit(0)` é injetada (sem `process.exit` na lógica). |
 | `src/http/sseClients.js` | 60 | Rastreador de conexões SSE ativas (P1-1): `addSseClient`, `removeByResponse`, `getSseClientCount`, `closeAllSseClients` (encerra streams keep-alive no shutdown). Compartilhado por `src/routes/sse.js` e `src/http/shutdown.js` (sem importar o router no shutdown). |
 | `src/utils/sqlite.js` | 70 | Higiene SQLite (P1-1): `applyStandardPragmas(db)` (WAL + synchronous NORMAL + busy_timeout 5000), `checkpointAndClose(db)` (`wal_checkpoint(TRUNCATE)` + `close()` tolerante a banco fechado) e `isDbOpen`. Sem dependências internas. |
 | `src/whatsapp/statusOperations.js` | 317 | Status/stories: `sendTextStatus`, `sendMediaStatus`, `deleteStatus`, `listStatuses`, `readStatus`, `reactStatus`, `findMessageById` e `resolveStatusJidList`. |
@@ -22,7 +22,10 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/state.js` | 141 | Estado compartilhado em memória (`sessions`, ACKs), constantes/TTL/arquivos e helpers puros (JID, cache de grupo, unwrap). |
 | `src/whatsapp/deliveryAck.js` | 45 | ACKs de entrega (`markMessageDelivered`, `waitForDeliveryAck`). |
 | `src/whatsapp/persistence.js` | 215 | Persistência em JSON: webhooks, settings de sessão, online/buttons e labels; `resetSessionData` (P1-1) remove webhook/settings/labels de uma sessão (exclusão definitiva). |
-| `src/whatsapp/webhooks.js` | 75 | Disparo de webhooks (`sendWebhook`/`postWebhook`) com retry, assinatura, validação anti-SSRF (`assertSafeWebhookUrl`) e redirects manuais revalidados. |
+| `src/whatsapp/webhooks.js` | 119 | Disparo de webhooks (`sendWebhook`/`postWebhook`) com assinatura, validação anti-SSRF (`assertSafeWebhookUrl`) e redirects manuais revalidados. A partir de P1-2, `sendWebhook` **enfileira** na fila em memória (`webhookQueue`) em vez de enviar direto; `postWebhook` aceita `AbortSignal` e o `dispatch` da fila chama `postWebhook` com URL/headers já montados (payload/headers/secret/SSRF intactos). Exporta `getWebhookMetrics`, `resetWebhookMetrics`, `shutdownWebhookQueue`, `clearWebhookSession`. |
+| `src/whatsapp/webhookQueue.js` | 290 | Fila de webhooks em memória (P1-2): `createWebhookQueue({ dispatch, ... })` com concorrência limitada (`WEBHOOK_MAX_CONCURRENCY`), timeout por tentativa via `AbortController` (`WEBHOOK_TIMEOUT_MS`), retry com backoff exponencial + jitter só para erros transitórios (rede/timeout/HTTP 408/429/5xx; sem retry para 4xx e SSRF), limite de fila (`WEBHOOK_MAX_QUEUE_SIZE`, descarte contabilizado em `dropped`) e `stop()` idempotente (cancela retries com timers `.unref()`). Métodos: `enqueue`, `stop`, `getMetrics`, `forgetSession`, `reset`. Reexporta helpers. |
+| `src/whatsapp/webhookQueueHelpers.js` | 142 | Helpers puros da fila (P1-2, sem estado nem dependências de domínio): `DEFAULTS`, `readEnvConfig` (`WEBHOOK_*`), `classifyError` (retryable vs permanente/SSRF), `isTransientStatus`, `computeRetryDelay` (backoff+jitter 0-30% com teto 30s), `abortError`, `sanitizeMessage`, `createEmptyMetrics`, `stripUndefined`. |
+| `src/whatsapp/webhookQueueMetrics.js` | 155 | Store de métricas em memória (P1-2): contadores globais e por `sessionId` (`enqueued`, `delivered`, `failed`, `retried`, `dropped`), gauges (`active`/`queued`) e últimos eventos (`lastDeliveryAt`, `lastErrorAt`, `lastError`, `lastLatencyMs`). `getMetrics(sessionId?)`, `forgetSession`, `reset`. Consumível na P1-3 (observabilidade/healthcheck). Sem dependências de domínio. |
 | `src/whatsapp/contacts.js` | 326 | Contatos: merge, pushName, vCards, indexação LID<->PN, resync, update e save. |
 | `src/whatsapp/identities.js` | 153 | Resolução de identidade (`findGlobalPushName`, `resolveParticipantIdentity`). |
 | `src/whatsapp/store.js` | 346 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. |
@@ -61,7 +64,7 @@ Atualizar sempre que mover ou criar módulos.
 | `src/globalDirectory.js` | 470 | Diretório global de contatos (SQLite). Único arquivo acima do limite de 350 linhas (exceção aprovada do P00; não modularizado). Abre em WAL via `utils/sqlite` e expõe `closeGlobalDirectory()` (`wal_checkpoint(TRUNCATE)` + `close()`). |
 | `src/sqliteAuthState.js` | 309 | Persistência de estado de autenticação (auth state) em SQLite. Pragmas via `utils/sqlite` (WAL/NORMAL/busy_timeout 5000); a instância expõe `close()`/`closeDb()` (checkpoint+close). |
 | `src/apiKeyAuth.js` | 100 | Autenticação por API key (`API_KEYS` e alias `API_KEY`): headers `x-api-key`/`apikey`/`Authorization: Bearer`. Em `NODE_ENV=production` sem chave é fail-closed (HTTP 503) e loga erro crítico no boot; em dev/teste permanece aberto. |
-| `src/server.js` | 64 | Bootstrap: `.env`, avisos de boot, `createApp()`, auto-conexão, GC de uploads e instalação do shutdown gracioso (`createGracefulShutdown` via `lifecycle.setShutdownHandler`, incluindo `server.close()` e stop do GC). |
+| `src/server.js` | 66 | Bootstrap: `.env`, avisos de boot, `createApp()`, auto-conexão, GC de uploads e instalação do shutdown gracioso (`createGracefulShutdown` via `lifecycle.setShutdownHandler`, incluindo `server.close()`, stop do GC e `stopWebhookQueue`). |
 
 ## Alvo modular
 
@@ -130,8 +133,7 @@ graph TD
   waprofile --> wastatops
   wa --> wastore[store & persistence]
   wa --> wawebhook[webhooks]
-  wa --> wacontact[contacts & directory]
-  wa --> wamessage[message operations]
+  wa --> wacontact[contacts & directory]  wa --> wamessage[message operations]
   wa --> wastatus[status / presence]
 
   wa --> wamods[src/whatsapp/*]
@@ -142,6 +144,13 @@ graph TD
   wadelivery --> wastate
   wapersist --> wastate
   wawebhook2 --> wapersist
+  wawebhook2 --> wawebhookqueue[webhookQueue]
+  wawebhook2 --> utilsSsrf2[utils/ssrf]
+  wawebhookqueue --> wqhelpers[webhookQueueHelpers]
+  wawebhookqueue --> wqmetrics[webhookQueueMetrics]
+  wqmetrics --> wqhelpers
+  walife --> wawebhook[webhooks]
+  wawebhook --> wawebhookqueue
 
   routemsg --> wa
   routelabel --> wa
@@ -194,6 +203,12 @@ graph TD
 - Os listeners `SIGINT`/`SIGTERM` são registrados uma única vez em `lifecycle` (via `process.once`),
   independentemente de quantos módulos exigirem a fachada. `server.js` instala o handler completo
   (com `server.close()` e GC) via `lifecycle.setShutdownHandler`.
+- **P1-2**: `webhookQueueHelpers` é base sem dependências internas; `webhookQueueMetrics` depende só
+  de `webhookQueueHelpers`; `webhookQueue` depende dos dois (sem ciclo). `webhooks` depende de
+  `persistence`, `utils/ssrf` e `webhookQueue`. `lifecycle` depende de `webhooks`
+  (`shutdownWebhookQueue`/`clearWebhookSession`) e de `http/shutdown` (recebe `stopWebhookQueue`
+  por injeção; `http/shutdown` não importa `webhooks`, evitando ciclo). Nenhum desses importa a
+  fachada `src/whatsapp.js`.
 
 ## Segurança P0-1 (identificadores e secrets)
 
@@ -315,6 +330,44 @@ graph TD
   (`fs.mkdtempSync(os.tmpdir())`) e redireciona `state.BASE_DIR`,
   `WEBHOOKS_FILE`/`SESSION_SETTINGS_FILE` antes de carregar `persistence`.
 
+## Estabilidade P1-2 (fila de webhooks em memória, concorrência, retry e métricas)
+
+- **Fila em memória** (`src/whatsapp/webhookQueue.js`, helpers em
+  `webhookQueueHelpers.js`, métricas em `webhookQueueMetrics.js`): a fila não usa
+  SQLite (sem DLQ nesta fase). Configuração por env com defaults seguros:
+  `WEBHOOK_MAX_CONCURRENCY` (8), `WEBHOOK_MAX_QUEUE_SIZE` (500),
+  `WEBHOOK_TIMEOUT_MS` (10000), `WEBHOOK_MAX_RETRIES` (3), `WEBHOOK_RETRY_BASE_MS`
+  (1000). `WEBHOOK_FALLBACK_*`/`WEBHOOK_SECRET*`/`WEBHOOK_ALLOWED_HOSTS` seguem como na P0-2.
+- **Concorrência**: no máximo `WEBHOOK_MAX_CONCURRENCY` envios em voo; o restante
+  aguarda em memória. Ao atingir `WEBHOOK_MAX_QUEUE_SIZE`, o item excedente é
+  descartado e incrementa `dropped` (log `warn` estruturado), evitando OOM quando o
+  destino está fora do ar.
+- **Timeout por tentativa**: `AbortController` + `WEBHOOK_TIMEOUT_MS`; o `AbortSignal`
+  é propagado ao `postWebhook`/fetch. Timeout é tratado como `AbortError` transitório.
+- **Retry inteligente**: backoff exponencial `base * 2^(attempt-1)` com jitter de
+  0-30% e teto de 30s. Retenta apenas erros transitórios (falha de rede, timeout,
+  HTTP `408`/`429`/`5xx`). NÃO retenta 4xx permanentes nem bloqueios SSRF
+  (`code` iniciado em `SSRF_`).
+- **Shutdown**: `stop()`/`shutdownWebhookQueue()` cancela timers de retry pendentes
+  (todos com `.unref()`), limpa a fila e para de despachar novos itens; é integrado
+  ao `createGracefulShutdown` via `stopWebhookQueue` (instalado em `server.js` e no
+  handler padrão de `lifecycle.js`).
+- **Métricas** (`getWebhookMetrics(sessionId?)`): contadores `enqueued`, `delivered`,
+  `failed`, `retried`, `dropped`; gauges `active`/`queued`; últimos eventos
+  `lastDeliveryAt`, `lastErrorAt`, `lastError` (curto, sem secrets/URLs) e
+  `lastLatencyMs`. Globais e por `sessionId`. `resetWebhookMetrics()` zera tudo;
+  `deleteSession(sessionId)` limpa as métricas da sessão (`clearWebhookSession`).
+- **Integração** (`src/whatsapp/webhooks.js`): `sendWebhook` mantém assinatura e
+  assinatura HMAC (`buildWebhookHeaders`), payload (`{ sessionId, event, data }`),
+  headers e validação anti-SSRF inalterados; apenas passa a enfileirar e resolve
+  `true`/`false` (nunca rejeita). `postWebhook` continua exportado e aceita
+  `AbortSignal`. O contrato HTTP (ex.: `EvolutionApiService.php`) não muda.
+- **Testes**: `tests/webhooks.p12.test.js` usa servidores HTTP efêmeros
+  (`http.createServer` na porta 0) e filas criadas em memória; cobre concorrência,
+  backoff+jitter, sem-retry em 400/404/SSRF, timeout, limite de fila, `stop()` e
+  coerência das métricas. Não toca em `webhooks.json`/`.db`/arquivos de produção.
+
+
 ## Contrato
 
 - Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.
@@ -325,7 +378,8 @@ graph TD
   testes isolados de `src/whatsapp/*` (com mocks), smoke HTTP ponta a ponta
   (`tests/smoke.http.test.js`), que monta um app Express efêmero com `src/routes` +
   `src/evolutionRoutes` (sem importar `server.js`) e valida respostas reais de rotas
-  somente-leitura, e os testes de segurança P0-1/P0-2/P0-3 (`tests/security.p0*.test.js`).
+  somente-leitura, e os testes de segurança P0-1/P0-2/P0-3 (`tests/security.p0*.test.js`),
+  de estabilidade P1-1/P1-2 (`tests/stability.p11.test.js`, `tests/webhooks.p12.test.js`).
   Os testes interceptam `better-sqlite3` para um banco em memória e redirecionam
   `UPLOADS_DIR`/`webhooks.json`/`session_settings.json` para diretórios temporários,
   portanto nunca tocam em `global_directory.db`, `webhooks.json`, `session_settings.json`,

@@ -5,7 +5,8 @@
  *
  * `createGracefulShutdown({ ...deps })` devolve uma função idempotente que:
  *   1. marca `isShuttingDown = true`;
- *   2. para timers de background (GC de uploads) e timers de reconexão/ACK;
+ *   2. para timers de background (GC de uploads), timers de reconexão/ACK e a
+ *      fila de webhooks (P1-2: cancela retries pendentes e para de despachar);
  *   3. encerra conexões SSE ativas;
  *   4. para de aceitar HTTP (`server.close()`);
  *   5. fecha sockets Baileys SEM disparar reset/reconexão;
@@ -54,6 +55,7 @@ function createGracefulShutdown(options = {}) {
         onStart = noop,
         getServer = () => null,
         stopTimers = [],
+        stopWebhookQueue = null,
         log = (msg) => console.log(msg),
         exit = (code) => process.exit(code),
         setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -70,6 +72,12 @@ function createGracefulShutdown(options = {}) {
         // 2. timers de background
         for (const stop of stopTimers) {
             try { stop(); } catch (_) {}
+        }
+
+        // 2b. fila de webhooks (P1-2): cancela retries pendentes (timers unref)
+        // e para de despachar novos envios (fila em memória é descartada).
+        if (stopWebhookQueue) {
+            try { stopWebhookQueue(); } catch (_) {}
         }
 
         // 2/5. timers e sockets de cada sessão (sem disparar reconexão/reset)

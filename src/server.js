@@ -8,6 +8,7 @@ const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
 const { createGracefulShutdown } = require('./http/shutdown');
 const { sessions } = require('./whatsapp/state');
 const lifecycle = require('./whatsapp/lifecycle');
+const { shutdownWebhookQueue } = require('./whatsapp/webhooks');
 
 const PORT = process.env.PORT || 3000;
 
@@ -59,6 +60,7 @@ const server = app.listen(PORT, () => {
 const gracefulShutdown = createGracefulShutdown({
     sessions,
     getServer: () => server,
-    stopTimers: [() => { if (uploadsGcTimer) clearInterval(uploadsGcTimer); }]
+    stopTimers: [() => { if (uploadsGcTimer) clearInterval(uploadsGcTimer); }],
+    stopWebhookQueue: shutdownWebhookQueue
 });
 lifecycle.setShutdownHandler(gracefulShutdown);

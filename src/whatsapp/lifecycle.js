@@ -2,6 +2,7 @@ const { deleteSQLiteSession } = require('../sqliteAuthState');
 const { resetSessionData } = require('./persistence');
 const { createGracefulShutdown } = require('../http/shutdown');
 const { assertValidSessionId } = require('../utils/sessionId');
+const { shutdownWebhookQueue, clearWebhookSession } = require('./webhooks');
 
 const { BASE_DIR, sessions } = require('./state');
 
@@ -78,6 +79,10 @@ async function deleteSession(sessionId) {
     } catch (err) {
         console.error(`[${sessionId}] Falha ao remover dados persistidos da sessão:`, err.message);
     }
+    // P1-2: limpa métricas em memória da sessão (evita acumulo indefinido).
+    try {
+        clearWebhookSession(sessionId);
+    } catch (_) {}
 }
 
 // Shutdown gracioso testável (lógica em src/http/shutdown.js; aqui só o wiring).
@@ -99,8 +104,9 @@ function setShutdownHandler(handler) {
     if (typeof handler === 'function') shutdownHandler = handler;
 }
 
-// Handler padrão (sem servidor HTTP): fecha sessões/SQLite e sai.
-shutdownHandler = createGracefulShutdown({ sessions });
+// Handler padrão (sem servidor HTTP): fecha sessões/SQLite, para a fila de
+// webhooks e sai.
+shutdownHandler = createGracefulShutdown({ sessions, stopWebhookQueue: shutdownWebhookQueue });
 
 process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
