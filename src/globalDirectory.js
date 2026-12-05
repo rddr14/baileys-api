@@ -1,5 +1,6 @@
 const Database = require('better-sqlite3');
 const path = require('path');
+const { applyStandardPragmas, checkpointAndClose } = require('./utils/sqlite');
 
 const DB_PATH = path.join(__dirname, '..', 'global_directory.db');
 const INVALID_NAMES = new Set([
@@ -13,8 +14,8 @@ const INVALID_NAMES = new Set([
 ]);
 
 const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('synchronous = NORMAL');
+// P1-1: WAL + synchronous NORMAL + busy_timeout (5000ms) centralizados.
+applyStandardPragmas(db);
 db.pragma('temp_store = MEMORY');
 db.pragma('cache_size = -8000');
 
@@ -442,6 +443,15 @@ function getStats() {
     };
 }
 
+/**
+ * Encerramento limpo do diretório global (P1-1): `wal_checkpoint(TRUNCATE)` + `close()`.
+ * Idempotente e tolerante a banco já fechado.
+ * @returns {boolean} true se a conexão foi fechada por esta chamada.
+ */
+function closeGlobalDirectory() {
+    return checkpointAndClose(db);
+}
+
 module.exports = {
     db,
     normalizePhone,
@@ -455,5 +465,6 @@ module.exports = {
     bulkSyncCrm,
     resolveIdentity,
     searchIdentities,
-    getStats
+    getStats,
+    closeGlobalDirectory
 };

@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { initAuthCreds, BufferJSON, proto } = require('@whiskeysockets/baileys');
 const { assertValidSessionId, resolveInsideBase } = require('./utils/sessionId');
+const { applyStandardPragmas, checkpointAndClose } = require('./utils/sqlite');
 
 const PREFIX = 'auth_info_baileys_';
 const DEFAULT_BASE_DIR = path.join(__dirname, '..');
@@ -16,8 +17,8 @@ function openSessionDatabase(sessionId, baseDir = DEFAULT_BASE_DIR) {
     const dbPath = resolveSessionDbPath(sessionId, baseDir);
     const db = new Database(dbPath);
 
-    db.pragma('journal_mode = WAL');
-    db.pragma('synchronous = NORMAL');
+    // P1-1: WAL + synchronous NORMAL + busy_timeout (5000ms) centralizados.
+    applyStandardPragmas(db);
     db.pragma('temp_store = MEMORY');
     db.pragma('cache_size = -4000');
 
@@ -192,14 +193,10 @@ async function useSQLiteAuthState(sessionId, baseDir = DEFAULT_BASE_DIR) {
         saveTx(payload);
     };
 
+    // Encerramento seguro (P1-1): checkpoint TRUNCATE + close, tolerante a banco
+    // já fechado e a erros de I/O. Idempotente.
     const closeDb = () => {
-        if (!db.open) return;
-        try {
-            db.pragma('wal_checkpoint(TRUNCATE)');
-        } catch (_) {}
-        try {
-            db.close();
-        } catch (_) {}
+        checkpointAndClose(db);
     };
 
     return {
@@ -249,7 +246,8 @@ async function useSQLiteAuthState(sessionId, baseDir = DEFAULT_BASE_DIR) {
         },
         loadStoreSnapshot,
         saveStoreSnapshot,
-        closeDb
+        closeDb,
+        close: closeDb
     };
 }
 

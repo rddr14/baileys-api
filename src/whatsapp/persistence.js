@@ -162,6 +162,40 @@ function savePersistedLabels(sessionId, labels) {
     fs.writeFileSync(file, JSON.stringify(labels, null, 2));
 }
 
+/**
+ * Remove dados persistidos de uma sessão (P1-1, exclusão definitiva):
+ * webhooks.json, session_settings.json e labels_<sessionId>.json.
+ * Só grava os JSONs quando a entrada realmente existia (evita tocar no disco à toa).
+ * Identificadores inválidos não tocam no filesystem.
+ * @returns {{ webhook: boolean, settings: boolean, labels: boolean }}
+ */
+function resetSessionData(sessionId) {
+    const result = { webhook: false, settings: false, labels: false };
+    if (!isValidSessionId(sessionId)) return result;
+
+    const webhooks = getWebhooks();
+    if (Object.prototype.hasOwnProperty.call(webhooks, sessionId)) {
+        delete webhooks[sessionId];
+        saveWebhooks(webhooks);
+        result.webhook = true;
+    }
+
+    const settings = getSessionSettings();
+    if (Object.prototype.hasOwnProperty.call(settings, sessionId)) {
+        delete settings[sessionId];
+        fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
+        result.settings = true;
+    }
+
+    const labelsFile = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
+    if (fs.existsSync(labelsFile)) {
+        fs.rmSync(labelsFile, { force: true });
+        result.labels = true;
+    }
+
+    return result;
+}
+
 module.exports = {
     getWebhooks,
     saveWebhooks,
@@ -176,5 +210,6 @@ module.exports = {
     getWebhookSecret,
     buildWebhookHeaders,
     getPersistedLabels,
-    savePersistedLabels
+    savePersistedLabels,
+    resetSessionData
 };

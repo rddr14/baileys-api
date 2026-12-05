@@ -1,6 +1,17 @@
 const { deleteSQLiteSession } = require('../sqliteAuthState');
+const { resetSessionData } = require('./persistence');
+const { createGracefulShutdown } = require('../http/shutdown');
+const { assertValidSessionId } = require('../utils/sessionId');
 
 const { BASE_DIR, sessions } = require('./state');
+
+// P1-1: flag de desligamento consultada pelo connectionHandler para NÃO agendar
+// reconexões. Exposto como getter para refletir sempre o valor atual.
+let isShuttingDown = false;
+
+function isSessionShuttingDown() {
+    return isShuttingDown;
+}
 
 async function logout(sessionId) {
     if (sessions[sessionId] && sessions[sessionId].sock) {
@@ -9,7 +20,11 @@ async function logout(sessionId) {
     }
 }
 
-async function resetSession(sessionId) {
+/**
+ * Encerra socket e conexão SQLite de uma sessão, sem tocar em dados persistidos
+ * (webhooks/settings/labels). Usado tanto por reset quanto por delete.
+ */
+async function closeSessionResources(sessionId) {
     const sess = sessions[sessionId];
     if (sess?.reconnectTimer) {
         clearTimeout(sess.reconnectTimer);
@@ -31,41 +46,61 @@ async function resetSession(sessionId) {
         try { sess.sock.ev?.removeAllListeners(); } catch (_) {}
         try { sess.sock.ws?.close(); } catch (_) {}
     }
-    if (sess?.authDb?.closeDb) {
+    if (sess?.authDb?.close) {
+        sess.authDb.close();
+    } else if (sess?.authDb?.closeDb) {
         sess.authDb.closeDb();
     }
-
-    deleteSQLiteSession(sessionId, BASE_DIR);
     delete sessions[sessionId];
 }
 
-let isShuttingDown = false;
-function gracefulShutdown(signal) {
-    if (isShuttingDown) return;
-    isShuttingDown = true;
-    console.log(`Recebido ${signal}. Salvando stores e fechando bancos SQLite...`);
-    for (const [id, sess] of Object.entries(sessions)) {
-        try {
-            if (sess.reconnectTimer) {
-                clearTimeout(sess.reconnectTimer);
-                sess.reconnectTimer = null;
-            }
-            if (sess.stableTimer) {
-                clearTimeout(sess.stableTimer);
-                sess.stableTimer = null;
-            }
-            if (sess.store?.flushSave) {
-                sess.store.flushSave();
-            }
-            if (sess.authDb?.closeDb) {
-                sess.authDb.closeDb();
-            }
-        } catch (err) {
-            console.error(`[${id}] Erro ao fechar sessão no shutdown:`, err.message);
-        }
-    }
-    process.exit(0);
+/**
+ * Reset (ex.: `loggedOut` / 401): fecha socket + SQLite e apaga SOMENTE o SQLite
+ * de auth (.db, -wal, -shm) e o estado em memória. PRESERVA webhooks.json,
+ * session_settings.json e labels_<sessionId>.json para o próximo QR.
+ */
+async function resetSession(sessionId) {
+    assertValidSessionId(sessionId);
+    await closeSessionResources(sessionId);
+    deleteSQLiteSession(sessionId, BASE_DIR);
 }
+
+/**
+ * Exclusão definitiva: reset acima + remoção dos dados da sessão em
+ * webhooks.json, session_settings.json e labels_<sessionId>.json.
+ */
+async function deleteSession(sessionId) {
+    assertValidSessionId(sessionId);
+    await closeSessionResources(sessionId);
+    deleteSQLiteSession(sessionId, BASE_DIR);
+    try {
+        resetSessionData(sessionId);
+    } catch (err) {
+        console.error(`[${sessionId}] Falha ao remover dados persistidos da sessão:`, err.message);
+    }
+}
+
+// Shutdown gracioso testável (lógica em src/http/shutdown.js; aqui só o wiring).
+// Estado único e idempotente: server.js pode substituir o handler (para incluir o
+// servidor HTTP e o GC de uploads) via `setShutdownHandler`.
+let shutdownHandler = null;
+let shuttingDown = false;
+
+function gracefulShutdown(signal) {
+    if (shuttingDown) return Promise.resolve();
+    shuttingDown = true;
+    isShuttingDown = true;
+    if (typeof shutdownHandler === 'function') return shutdownHandler(signal);
+    process.exit(0);
+    return Promise.resolve();
+}
+
+function setShutdownHandler(handler) {
+    if (typeof handler === 'function') shutdownHandler = handler;
+}
+
+// Handler padrão (sem servidor HTTP): fecha sessões/SQLite e sai.
+shutdownHandler = createGracefulShutdown({ sessions });
 
 process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
@@ -73,5 +108,9 @@ process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 module.exports = {
     logout,
     resetSession,
-    gracefulShutdown
+    deleteSession,
+    gracefulShutdown,
+    setShutdownHandler,
+    isSessionShuttingDown,
+    get isShuttingDown() { return isShuttingDown; }
 };

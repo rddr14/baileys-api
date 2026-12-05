@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { getApiKeys, extractKey, isValidApiKey, isProduction, apiKeyAuth } = require('../apiKeyAuth');
 const { issueSseToken, consumeSseToken, SSE_TOKEN_TTL_MS } = require('../http/sseTokens');
+const { addSseClient, removeByResponse } = require('../http/sseClients');
 
 // ==========================================
 // 0. SSE HUB DE ATENDIMENTO EM TEMPO REAL
@@ -103,12 +104,18 @@ router.get('/atendimento-events/stream', requireSseAuth, (req, res) => {
         } catch (_) {
             clearInterval(heartbeat);
             atendimentoSseClients.delete(res);
+            removeByResponse(res);
         }
     }, 25000);
+
+    // P1-1: registra a conexão no rastreador compartilhado para o shutdown
+    // encerrá-la imediatamente (sem travar em `server.close()`).
+    addSseClient(res, heartbeat);
 
     req.on('close', () => {
         clearInterval(heartbeat);
         atendimentoSseClients.delete(res);
+        removeByResponse(res);
     });
 });
 
