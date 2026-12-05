@@ -18,14 +18,21 @@ const { createCorsMiddleware } = require('./http/cors');
 const { uploadErrorHandler } = require('./http/uploads');
 const { mountRoutes } = require('./http/mounts');
 const { createRequestContextMiddleware } = require('./http/requestContext');
+const { selectiveSecurityHeaders } = require('./http/securityHeaders');
+const { resolveTrustProxy } = require('./http/rateLimit');
 const { buildLivenessBody } = require('./routes/health');
 
 function createApp() {
     const app = express();
     const JSON_BODY_LIMIT = process.env.JSON_BODY_LIMIT || '25mb';
 
+    // P2-2: respeita proxies reais (TRUST_PROXY) para rate limiting por IP.
+    app.set('trust proxy', resolveTrustProxy());
+
     // Correlação de requisições (P1-3): X-Request-Id + log de acesso.
     app.use(createRequestContextMiddleware());
+    // P2-2: cabeçalhos de segurança (helmet) sem quebrar painel HTML/SSE/API.
+    app.use(selectiveSecurityHeaders());
     app.use(createCorsMiddleware());
     app.use(express.json({ limit: JSON_BODY_LIMIT }));
     app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT, parameterLimit: 10000 }));

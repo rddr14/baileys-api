@@ -8,7 +8,7 @@ const {
     setCachedGroup
 } = require('./state');
 const { markMessageDelivered } = require('./deliveryAck');
-const { getPersistedLabels, savePersistedLabels } = require('./persistence');
+const { getPersistedLabels, savePersistedLabels, getPersistedLabelAssocs, savePersistedLabelAssocs, applyLabelAssociation } = require('./persistence');
 const { sendWebhook } = require('./webhooks');
 const { indexLidPair, indexGroupParticipants, mergeContact, rememberPushName } = require('./contacts');
 const { recordStatusMessage, recordStatusReceipt } = require('./statuses');
@@ -52,13 +52,13 @@ function bindLabelEvents(ev, store, sessionId) {
     ev.on('labels.association', ({ type, association }) => {
         const jid = association?.chatId || association?.messageId;
         if (!jid || !association) return;
-        if (type === 'add') {
-            if (!store.labelAssocs[jid]) store.labelAssocs[jid] = [];
-            if (!store.labelAssocs[jid].includes(association.labelId)) {
-                store.labelAssocs[jid].push(association.labelId);
-            }
-        } else if (store.labelAssocs[jid]) {
-            store.labelAssocs[jid] = store.labelAssocs[jid].filter(id => id !== association.labelId);
+        // P2-2: aplica em memória e persiste de forma atômica/serializada.
+        // Escritas concorrentes são enfileiradas por arquivo (não há last-writer-wins
+        // do objeto inteiro: cada evento grava o snapshot corrente já atualizado).
+        if (applyLabelAssociation(store.labelAssocs, { type, association })) {
+            savePersistedLabelAssocs(sessionId, store.labelAssocs).catch((err) => {
+                logger.error('label_assocs.persist_failed', { sessionId, error: err.message });
+            });
         }
         sendWebhook(sessionId, 'labels.association', {
             type,
@@ -92,7 +92,7 @@ function createStore(sessionId, authDb) {
         statuses: [],
         statusReceipts: {},
         labels: getPersistedLabels(sessionId),
-        labelAssocs: {},
+        labelAssocs: getPersistedLabelAssocs(sessionId),
         flushSave: () => {
             if (saveTimer) {
                 clearTimeout(saveTimer);

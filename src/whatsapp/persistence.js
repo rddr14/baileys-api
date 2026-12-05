@@ -189,6 +189,78 @@ function savePersistedLabels(sessionId, labels) {
     return writeFileAtomic(file, serializeJson(labels));
 }
 
+// ==========================================
+// P2-2: persistência de labelAssocs (associações jid -> labelIds)
+// ==========================================
+
+/**
+ * Lê as associações persistidas de uma sessão. Arquivo SEPARADO
+ * (`label_assocs_<id>.json`) para não alterar o formato histórico de
+ * `labels_<id>.json` consumido por outras ferramentas.
+ * @returns {Record<string, string[]>}
+ */
+function getPersistedLabelAssocs(sessionId) {
+    if (!isValidSessionId(sessionId)) return {};
+    const file = resolveInsideBase(BASE_DIR, `label_assocs_${sessionId}.json`);
+    const parsed = readJsonFile(file);
+    const result = {};
+    for (const [jid, labelIds] of Object.entries(parsed || {})) {
+        if (Array.isArray(labelIds)) {
+            result[jid] = labelIds.filter((id) => typeof id === 'string' && id);
+        }
+    }
+    return result;
+}
+
+/**
+ * Grava as associações atomicamente e serializadas (retorna Promise). Escritas
+ * concorrentes são enfileiradas por arquivo em `utils/atomicWrite`.
+ */
+function savePersistedLabelAssocs(sessionId, labelAssocs) {
+    if (!isValidSessionId(sessionId)) {
+        throw new Error('sessionId inválido: labelAssocs não foram gravados.');
+    }
+    const file = resolveInsideBase(BASE_DIR, `label_assocs_${sessionId}.json`);
+    const clean = {};
+    for (const [jid, labelIds] of Object.entries(labelAssocs || {})) {
+        if (Array.isArray(labelIds) && labelIds.length > 0) {
+            clean[jid] = labelIds.filter((id) => typeof id === 'string' && id);
+        }
+    }
+    return writeFileAtomic(file, serializeJson(clean));
+}
+
+/**
+ * Aplica UMA associação de etiqueta ao estado em memória (`labelAssocs`).
+ * Muta o objeto recebido e devolve `true` se houve mudança. Puro (sem I/O) —
+ * o chamador decide quando persistir. Mantido aqui para ser reutilizável e
+ * testável sem depender do `store`.
+ * @param {Record<string, string[]>} labelAssocs
+ * @param {{ type: string, association?: { chatId?: string, messageId?: string, labelId?: string }|null }} event
+ */
+function applyLabelAssociation(labelAssocs, { type, association } = {}) {
+    if (!labelAssocs || !association) return false;
+    const jid = association.chatId || association.messageId;
+    const labelId = association.labelId;
+    if (!jid || !labelId) return false;
+
+    if (type === 'add') {
+        const list = labelAssocs[jid] || (labelAssocs[jid] = []);
+        if (list.includes(labelId)) return false;
+        list.push(labelId);
+        return true;
+    }
+    if (type === 'remove') {
+        if (!Array.isArray(labelAssocs[jid])) return false;
+        const next = labelAssocs[jid].filter((id) => id !== labelId);
+        if (next.length === labelAssocs[jid].length) return false;
+        if (next.length === 0) delete labelAssocs[jid];
+        else labelAssocs[jid] = next;
+        return true;
+    }
+    return false;
+}
+
 /**
  * Remove dados persistidos de uma sessão (P1-1, exclusão definitiva):
  * webhooks.json, session_settings.json e labels_<sessionId>.json.
@@ -231,6 +303,14 @@ async function resetSessionData(sessionId) {
         result.labels = true;
     }
 
+    // P2-2: remove também as associações persistidas (label_assocs_<id>.json).
+    const assocsFile = resolveInsideBase(BASE_DIR, `label_assocs_${sessionId}.json`);
+    if (fs.existsSync(assocsFile)) {
+        pending.push(removeFileSerialized(assocsFile).catch(() => {
+            try { fs.rmSync(assocsFile, { force: true }); } catch (_) {}
+        }));
+    }
+
     await Promise.all(pending);
     return result;
 }
@@ -250,5 +330,8 @@ module.exports = {
     buildWebhookHeaders,
     getPersistedLabels,
     savePersistedLabels,
+    getPersistedLabelAssocs,
+    savePersistedLabelAssocs,
+    applyLabelAssociation,
     resetSessionData
 };

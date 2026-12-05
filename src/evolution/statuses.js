@@ -2,13 +2,14 @@ const express = require('express');
 const router = express.Router();
 const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
 const { downloadSafeBuffer } = require('../utils/ssrf');
+const { bulkLimiter } = require('../http/rateLimit');
 
 // ==========================================
 // STATUS / STORIES & PROFILE STATUS (Evolution Compat)
 // ==========================================
 
 // POST /message/sendStatus/:instance
-router.post('/message/sendStatus/:instance', validateInstanceParam, requireConnection, async (req, res) => {
+router.post('/message/sendStatus/:instance', validateInstanceParam, requireConnection, bulkLimiter, async (req, res) => {
     try {
         const { instance } = req.params;
         const {

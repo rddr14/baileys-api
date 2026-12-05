@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { whatsapp, assertValidInstanceName } = require('./shared');
+const { sessionLimiter } = require('../http/rateLimit');
 
 // ==========================================
 // 1. INSTÂNCIA & SESSÕES (Evolution Compat)
@@ -42,7 +43,7 @@ router.get('/instance/fetchInstances', (req, res) => {
 });
 
 // POST /instance/create
-router.post('/instance/create', async (req, res) => {
+router.post('/instance/create', sessionLimiter, async (req, res) => {
     try {
         const { instanceName, webhook, alwaysOnline, showOnline } = req.body;
         if (!instanceName) {
@@ -76,7 +77,7 @@ router.post('/instance/create', async (req, res) => {
 });
 
 // GET /instance/connect/:instance
-router.get('/instance/connect/:instance', async (req, res) => {
+router.get('/instance/connect/:instance', sessionLimiter, async (req, res) => {
     const { instance } = req.params;
     try {
         const status = whatsapp.getStatus(instance);
@@ -116,7 +117,7 @@ router.get('/instance/connectionState/:instance', (req, res) => {
 });
 
 // DELETE /instance/logout/:instance
-router.delete('/instance/logout/:instance', async (req, res) => {
+router.delete('/instance/logout/:instance', sessionLimiter, async (req, res) => {
     const { instance } = req.params;
     try {
         await whatsapp.logout(instance);
@@ -127,7 +128,7 @@ router.delete('/instance/logout/:instance', async (req, res) => {
 });
 
 // DELETE /instance/delete/:instance
-router.delete('/instance/delete/:instance', async (req, res) => {
+router.delete('/instance/delete/:instance', sessionLimiter, async (req, res) => {
     const { instance } = req.params;
     try {
         await whatsapp.deleteSession(instance);

@@ -3,6 +3,7 @@ const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { assertSafeWebhookUrl } = require('../utils/ssrf');
+const { sessionLimiter } = require('../http/rateLimit');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -20,7 +21,7 @@ router.get('/sessions', (req, res) => {
 });
 
 // Inicia (ou reinicia) uma sessão
-router.post('/:sessionId/start', validateSessionParam, async (req, res) => {
+router.post('/:sessionId/start', sessionLimiter, validateSessionParam, async (req, res) => {
     try {
         await whatsapp.connectToWhatsApp(req.params.sessionId);
         res.json({ success: true, message: `Sessão ${req.params.sessionId} iniciada.` });
@@ -46,7 +47,7 @@ router.get('/:sessionId/qr', validateSessionParam, (req, res) => {
 });
 
 // Logout da Sessão
-router.post('/:sessionId/logout', validateSessionParam, requireConnection, async (req, res) => {
+router.post('/:sessionId/logout', sessionLimiter, validateSessionParam, requireConnection, async (req, res) => {
     try {
         await whatsapp.logout(req.params.sessionId);
         res.json({ success: true, message: 'Dispositivo desconectado com sucesso.' });
@@ -56,7 +57,7 @@ router.post('/:sessionId/logout', validateSessionParam, requireConnection, async
 });
 
 // Apaga totalmente a sessão (Delete file) — remoção definitiva.
-router.delete('/:sessionId/session', validateSessionParam, async (req, res) => {
+router.delete('/:sessionId/session', sessionLimiter, validateSessionParam, async (req, res) => {
     try {
         await whatsapp.deleteSession(req.params.sessionId);
         res.json({ success: true, message: 'Sessão apagada completamente. Reinicie para escanear.' });
