@@ -3,6 +3,7 @@ const { resetSessionData } = require('./persistence');
 const { createGracefulShutdown } = require('../http/shutdown');
 const { assertValidSessionId } = require('../utils/sessionId');
 const { shutdownWebhookQueue, clearWebhookSession } = require('./webhooks');
+const { logger } = require('../utils/logger');
 
 const { BASE_DIR, sessions, clearSessionDeliveryState, stopMemoryCacheSweep } = require('./state');
 
@@ -90,9 +91,11 @@ async function deleteSession(sessionId) {
     await closeSessionResources(sessionId);
     deleteSQLiteSession(sessionId, BASE_DIR);
     try {
-        resetSessionData(sessionId);
+        // P1-3: aguarda as gravações/remoções serializadas (webhooks/settings/labels)
+        // concluírem, sem recriar arquivos já removidos.
+        await resetSessionData(sessionId);
     } catch (err) {
-        console.error(`[${sessionId}] Falha ao remover dados persistidos da sessão:`, err.message);
+        logger.error('session.delete_data_failed', { sessionId, error: err.message });
     }
     // P1-3: limpa resíduos em memória da sessão (ACKs, métricas, tokens SSE).
     clearSessionMemoryState(sessionId);

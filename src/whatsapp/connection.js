@@ -23,8 +23,20 @@ const {
 } = require('./persistence');
 const { createStore } = require('./store');
 const { createConnectionUpdateHandler } = require('./connectionHandler');
+const { logger } = require('../utils/logger');
 
-const waLogger = pino({ level: process.env.WA_LOG_LEVEL || 'error' });
+// Logger do Baileys: respeita `WA_LOG_LEVEL` (default `error`) e usa `redact`
+// para não vazar credenciais/telefones em stack/objetos internos (P1-3).
+const waLogger = pino({
+    level: process.env.WA_LOG_LEVEL || 'error',
+    redact: {
+        paths: [
+            '*.auth', '*.creds', '*.keys', '*.token', '*.secret',
+            '*.jid', '*.remoteJid', '*.participant', '*.phone', '*.me'
+        ],
+        censor: '[REDACTED]'
+    }
+});
 
 let cachedWaVersion = null;
 
@@ -41,7 +53,10 @@ async function getCachedBaileysVersion() {
         return cachedWaVersion;
     } catch (err) {
         if (cachedWaVersion) {
-            console.warn(`[WA] Falha ao buscar versão mais recente (${err.message}); usando cache v${cachedWaVersion.version.join('.')}.`);
+            logger.warn('wa.version_cache_fallback', {
+                error: err.message,
+                version: cachedWaVersion.version.join('.')
+            });
             return cachedWaVersion;
         }
         throw err;
@@ -73,10 +88,10 @@ function installStatusStanzaAck(sock, sessionId) {
         Promise.resolve()
             .then(() => sock.sendMessageAck(node))
             .catch((err) => {
-                console.error(`[${sessionId}] Falha ao enviar ack de <status>:`, err?.message || err);
+                logger.error('wa.status_ack_failed', { sessionId, error: err?.message || String(err) });
             });
     });
-    console.log(`[${sessionId}] Workaround ativo: ack de stanzas <status> (Baileys #2858).`);
+    logger.info('wa.status_ack_workaround_active', { sessionId, issue: 'Baileys#2858' });
 }
 
 // Inicializa a conexão de uma sessão
@@ -134,7 +149,7 @@ async function connectToWhatsApp(sessionId, options = {}) {
         const { state, saveCreds } = authDb;
         const { version, isLatest } = await getCachedBaileysVersion();
 
-        console.log(`[${sessionId}] Using WA v${version.join('.')}, isLatest: ${isLatest}`);
+        logger.info('wa.version', { sessionId, version: version.join('.'), isLatest });
 
         const store = createStore(sessionId, authDb);
         sessions[sessionId].authDb = authDb;

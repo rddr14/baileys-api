@@ -13,6 +13,15 @@ const INVALID_NAMES = new Set([
     'undefined'
 ]);
 
+// P1-3: monta `?` pré-preparados para consultas `IN (...)` de tamanho fixo.
+function buildInPlaceholders(count) {
+    return Array.from({ length: count }, () => '?').join(', ');
+}
+
+// Cache das declarações `IN (...)` por tamanho de lote (máx. 500 por vez).
+const IN_CHUNK_SIZE = 500;
+const identityPlaceholderCache = {};
+
 const db = new Database(DB_PATH);
 // P1-1: WAL + synchronous NORMAL + busy_timeout (5000ms) centralizados.
 applyStandardPragmas(db);
@@ -73,6 +82,8 @@ const stmts = {
     getIdentityByLid: db.prepare(`
         SELECT * FROM identities WHERE lid = ? LIMIT 1
     `),
+    // P1-3: busca em LOTE (evita N+1). Declarações `IN` por tamanho em
+    // `identityPlaceholderCache` (ver `getIdentitiesByPhones`).
     insertIdentity: db.prepare(`
         INSERT INTO identities (
             phone_e164, phone_last8, jid, lid,
@@ -381,7 +392,12 @@ function resolveIdentity(phoneOrJidOrLid) {
     }
 
     if (!row) return null;
+    return buildResolvedIdentity(row, normLid);
+}
 
+/** Monta o objeto público de identidade a partir de uma linha de `identities`. */
+function buildResolvedIdentity(row, normLid = null) {
+    if (!row) return null;
     const resolvedLid = row.lid || normLid || resolveLidFromPhone(row.phone_e164) || null;
     const bestName =
         row.addressbook_name ||
@@ -411,6 +427,47 @@ function resolveIdentity(phoneOrJidOrLid) {
         vcardName: row.vcard_name || null,
         isBusiness: Boolean(row.is_business)
     };
+}
+
+function getIdentitiesByIdentityPhonesStmt(size) {
+    if (!identityPlaceholderCache[size]) {
+        identityPlaceholderCache[size] = db.prepare(
+            `SELECT * FROM identities WHERE phone_e164 IN (${buildInPlaceholders(size)})`
+        );
+    }
+    return identityPlaceholderCache[size];
+}
+
+/**
+ * P1-3: resolve VÁRIOS telefones normalizados em LOTE (evita N+1). Retorna um
+ * `Map<phone_e164, identidade>` apenas para os telefones encontrados por match
+ * exato. Valores não normalizáveis/duplicados são ignorados. Sem fallback fuzzy
+ * — o chamador decide o que fazer quando não houver match exato.
+ * @param {Iterable<string>} phones
+ */
+function getIdentitiesByPhones(phones) {
+    const result = new Map();
+    if (!phones) return result;
+    const unique = [];
+    const seen = new Set();
+    for (const raw of phones) {
+        const norm = normalizePhone(raw);
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        unique.push(norm);
+    }
+    for (let i = 0; i < unique.length; i += IN_CHUNK_SIZE) {
+        const chunk = unique.slice(i, i + IN_CHUNK_SIZE);
+        try {
+            const rows = getIdentitiesByIdentityPhonesStmt(chunk.length).all(...chunk);
+            for (const row of rows) {
+                result.set(row.phone_e164, buildResolvedIdentity(row, null));
+            }
+        } catch (_) {
+            // Falha de SQLite não deve quebrar listagens: segue sem os matches do lote.
+        }
+    }
+    return result;
 }
 
 /**
@@ -464,6 +521,7 @@ module.exports = {
     upsertIdentity,
     bulkSyncCrm,
     resolveIdentity,
+    getIdentitiesByPhones,
     searchIdentities,
     getStats,
     closeGlobalDirectory

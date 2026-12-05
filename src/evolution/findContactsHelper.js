@@ -1,5 +1,6 @@
 const whatsapp = require('../whatsapp');
 const { matchPhone } = require('../http/jid');
+const { buildContactResolver } = require('../whatsapp/contactsBatch');
 
 // POST ou GET /chat/findContacts/:instance (Busca de contatos por número ou nome)
 const handleFindContacts = async (req, res) => {
@@ -32,8 +33,21 @@ const handleFindContacts = async (req, res) => {
             }
         }
 
+        // P1-3: identidades resolvidas em LOTE + índice em memória de pushName
+        // (sem N+1 de `resolveIdentity`/`findGlobalPushName` por contato).
+        const contactList = Object.values(store.contacts || {});
+        const chatList = Object.values(store.chats || {});
+        const resolver = buildContactResolver([
+            ...contactList
+                .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
+                .map((c) => c.id),
+            ...chatList
+                .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
+                .map((c) => c.id)
+        ]);
+
         const uniqueContactsMap = new Map();
-        for (const c of Object.values(store.contacts || {})) {
+        for (const c of contactList) {
             if (!c?.id || c.id.endsWith('@g.us')) continue;
             if (c.id.endsWith('@lid')) {
                 // Se temos o JID real para esse @lid, apenas mesclamos mais abaixo
@@ -43,11 +57,11 @@ const handleFindContacts = async (req, res) => {
             const jid = c.id;
             const contactNumber = jid.split('@')[0] || '';
             const lidRecord = c.lid ? lidInfo.get(c.lid) : null;
-            const dir = whatsapp.globalDirectory.resolveIdentity(jid);
+            const dir = resolver.getIdentity(jid);
             const contactName = c.name || lidRecord?.name || dir?.name || c.notify || lidRecord?.notify || c.verifiedName || null;
             let contactPushName = c.notify || lidRecord?.notify || dir?.pushName || null;
             if (!contactPushName) {
-                contactPushName = whatsapp.findGlobalPushName(jid) || contactName || null;
+                contactPushName = resolver.getPushName(jid) || contactName || null;
             }
 
             if (!uniqueContactsMap.has(jid)) {
@@ -76,13 +90,13 @@ const handleFindContacts = async (req, res) => {
             }
         }
 
-        for (const c of Object.values(store.chats || {})) {
+        for (const c of chatList) {
             if (!c?.id || c.id.endsWith('@g.us') || c.id.endsWith('@lid')) continue;
             const jid = c.id;
             const contactNumber = jid.split('@')[0] || '';
-            const dir = whatsapp.globalDirectory.resolveIdentity(jid);
+            const dir = resolver.getIdentity(jid);
             const chatName = c.name || dir?.name || null;
-            const chatPushName = whatsapp.findGlobalPushName(jid) || dir?.pushName || chatName;
+            const chatPushName = resolver.getPushName(jid) || dir?.pushName || chatName;
             if (!uniqueContactsMap.has(jid)) {
                 uniqueContactsMap.set(jid, {
                     id: jid,
@@ -166,8 +180,9 @@ const handleFindContacts = async (req, res) => {
                     if (check.lid) {
                         whatsapp.globalDirectory.recordLidMapping(check.lid, check.jid);
                     }
-                    const dir = whatsapp.globalDirectory.resolveIdentity(check.jid);
-                    const resolvedName = dir?.name || whatsapp.findGlobalPushName(check.jid) || null;
+                    const single = buildContactResolver([check.jid]);
+                    const dir = single.getIdentity(check.jid);
+                    const resolvedName = dir?.name || single.getPushName(check.jid) || null;
                     const resolvedPush = dir?.pushName || resolvedName;
                     contacts.push({
                         id: check.jid,

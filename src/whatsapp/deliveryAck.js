@@ -1,9 +1,11 @@
 const { pendingDeliveryAcks, deliveredMessageIds, DELIVERED_MESSAGE_IDS_TTL_MS } = require('./state');
 
-// `deliveredMessageIds` é um cache LIMITADO (cap + TTL de 2 min por entrada) da
-// P1-3, com API de Map (`set`/`has`/`delete`/`size`/`sweep`). O TTL substitui
-// o antigo `setTimeout` por mensagem (que criava um timer por ACK). A API
-// pública do módulo (`markMessageDelivered`/`waitForDeliveryAck`) não muda.
+// `deliveredMessageIds` é um Map LIMITADO (cap + TTL de 2 min por entrada) da
+// P1-3, com API de Map (`set`/`has`/`delete`/`size`/`sweep`). Cada entrada guarda
+// `{ at, ttlMs }`; o TTL substitui o antigo `setTimeout` por mensagem (que criava
+// um timer por ACK) — a expiração é aplicada na leitura (`get`/`has`) e por um
+// timer ÚNICO de varredura (`startMemoryCacheSweep` em `state.js`, encerrado no
+// shutdown). A API pública (`markMessageDelivered`/`waitForDeliveryAck`) não muda.
 
 function markMessageDelivered(sessionId, messageId) {
     if (!messageId) return;

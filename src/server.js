@@ -9,8 +9,14 @@ const { createGracefulShutdown } = require('./http/shutdown');
 const { sessions, startMemoryCacheSweep, stopMemoryCacheSweep } = require('./whatsapp/state');
 const lifecycle = require('./whatsapp/lifecycle');
 const { shutdownWebhookQueue } = require('./whatsapp/webhooks');
+const { logger } = require('./utils/logger');
 
 const PORT = process.env.PORT || 3000;
+
+// P1-3: auto-conexão limitada no boot (evita pico de CPU/memória e de sockets
+// simultâneos). 2-3 sessões por vez com um pequeno intervalo entre lotes.
+const BOOT_CONNECT_CONCURRENCY = Math.max(1, Math.min(3, Number(process.env.BOOT_CONNECT_CONCURRENCY) || 2));
+const BOOT_CONNECT_STAGGER_MS = Math.max(0, Number(process.env.BOOT_CONNECT_STAGGER_MS) || 750);
 
 // Garante que o diretório de uploads existe
 const UPLOADS_DIR = getUploadsDir();
@@ -24,18 +30,47 @@ warnIfCorsUnconfigured();
 
 const app = createApp();
 
-// Iniciando as conexões ativas com WhatsApp
-console.log('Procurando sessões ativas no disco...');
-const savedSessionIds = whatsapp.getSavedSessionIds();
-for (const sessionId of savedSessionIds) {
-    console.log(`Auto-conectando sessão: ${sessionId}`);
-    whatsapp.connectToWhatsApp(sessionId).catch((err) => {
-        console.error(`[${sessionId}] Erro ao auto-conectar sessão:`, err.message);
-    });
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Auto-conecta as sessões salvas respeitando `BOOT_CONNECT_CONCURRENCY`.
+ * Falhas de uma sessão não impedem as demais. Aguarda todos os lotes terminarem.
+ */
+async function autoConnectSavedSessions(sessionIds) {
+    let index = 0;
+    async function worker() {
+        while (index < sessionIds.length) {
+            const sessionId = sessionIds[index];
+            index += 1;
+            logger.info('session.auto_connect', { sessionId });
+            try {
+                await whatsapp.connectToWhatsApp(sessionId);
+            } catch (err) {
+                logger.error('session.auto_connect_failed', { sessionId, error: err.message });
+            }
+            if (BOOT_CONNECT_STAGGER_MS > 0 && index < sessionIds.length) {
+                await delay(BOOT_CONNECT_STAGGER_MS);
+            }
+        }
+    }
+    const workers = Array.from(
+        { length: Math.min(BOOT_CONNECT_CONCURRENCY, sessionIds.length) },
+        () => worker()
+    );
+    await Promise.all(workers);
+}
+
+// Iniciando as conexões ativas com WhatsApp (em segundo plano, limitado).
+logger.info('boot.scanning_sessions');
+const savedSessionIds = whatsapp.getSavedSessionIds();
+autoConnectSavedSessions(savedSessionIds).catch((err) => {
+    logger.error('session.auto_connect_worker_failed', { error: err.message });
+});
+
 if (savedSessionIds.length === 0) {
-    console.log('Nenhuma sessão salva encontrada. Chame a rota /api/:sessionId/start para começar.');
+    logger.info('boot.no_saved_sessions', { hint: '/api/:sessionId/start' });
 }
 
 // GC de uploads órfãos (nunca em NODE_ENV=test). `setInterval(...).unref()` interno.
@@ -47,13 +82,17 @@ if (process.env.NODE_ENV !== 'test') {
 }
 
 const server = app.listen(PORT, () => {
-    console.log(`\n========================================`);
-    console.log(`API rodando na porta ${PORT}`);
-    console.log(`========================================`);
-    console.log(`Verificar status : GET  http://localhost:${PORT}/api/status`);
-    console.log(`Obter QR Code    : GET  http://localhost:${PORT}/api/qr`);
-    console.log(`Enviar Mensagem  : POST http://localhost:${PORT}/api/messages/text`);
-    console.log(`========================================\n`);
+    logger.info('boot.listening', {
+        port: Number(PORT),
+        endpoints: {
+            status: `/api/status`,
+            qr: `/api/qr`,
+            sendMessage: `/api/messages/text`
+        }
+    });
+});
+server.on('error', (err) => {
+    logger.error('boot.listen_failed', { error: err.message, code: err.code || null, port: Number(PORT) });
 });
 
 // Shutdown gracioso (P1-1): um ÚNICO controlador idempotente no lifecycle.

@@ -10,6 +10,7 @@ const {
 } = require('./state');
 const { getOnlineStatus } = require('./persistence');
 const { sendWebhook } = require('./webhooks');
+const { logger } = require('../utils/logger');
 
 /**
  * Converte um statusCode numérico do DisconnectReason no nome legível do enum.
@@ -50,7 +51,7 @@ function createConnectionUpdateHandler(sessionId, sock) {
             currentSession.isConnecting = false;
             currentSession.qrCodeUrl = await QRCode.toDataURL(qr);
             currentSession.connectionStatus = 'qr_ready';
-            console.log(`[${sessionId}] QR Code gerado, aguardando scan...`);
+            logger.info('wa.qr_ready', { sessionId });
         }
 
         if (connection === 'close') {
@@ -67,12 +68,19 @@ function createConnectionUpdateHandler(sessionId, sock) {
             currentSession.lastDisconnectReason = reasonName;
 
             const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-            console.log(`[${new Date().toISOString()}] [${sessionId}] Conexão fechada. statusCode=${statusCode ?? 'none'} (${reasonName}) msg=${errorMsg} reconectar=${shouldReconnect} tentativas=${currentSession.reconnectAttempts}`);
+            logger.warn('wa.connection_closed', {
+                sessionId,
+                statusCode: statusCode ?? null,
+                reason: reasonName,
+                error: errorMsg,
+                reconnect: shouldReconnect,
+                attempt: currentSession.reconnectAttempts || 0
+            });
 
             // P1-1: durante o shutdown não agenda reconexão (nem reset automático).
             const { isSessionShuttingDown } = require('./lifecycle');
             if (isSessionShuttingDown()) {
-                console.log(`[${sessionId}] Shutdown em andamento: reconexão suprimida.`);
+                logger.info('wa.reconnect_suppressed_shutdown', { sessionId });
                 currentSession.connectionStatus = 'disconnected';
                 return;
             }
@@ -81,29 +89,40 @@ function createConnectionUpdateHandler(sessionId, sock) {
                 currentSession.reconnectAttempts = (currentSession.reconnectAttempts || 0) + 1;
                 if (currentSession.reconnectAttempts > RECONNECT_MAX_ATTEMPTS) {
                     currentSession.connectionStatus = 'paused';
-                    console.error(`[${new Date().toISOString()}] [${sessionId}] Reconexão pausada após ${RECONNECT_MAX_ATTEMPTS} tentativas consecutivas sem estabilidade (último motivo: ${statusCode ?? 'none'} ${reasonName}). Chame /api/${sessionId}/start para retomar.`);
+                    logger.error('wa.reconnect_paused', {
+                        sessionId,
+                        attempts: RECONNECT_MAX_ATTEMPTS,
+                        statusCode: statusCode ?? null,
+                        reason: reasonName,
+                        hint: `/api/${sessionId}/start`
+                    });
                 } else if (!currentSession.reconnectTimer) {
                     const delayMs = computeReconnectDelayMs(currentSession.reconnectAttempts);
                     currentSession.connectionStatus = 'reconnecting';
-                    console.log(`[${new Date().toISOString()}] [${sessionId}] Agendando reconexão #${currentSession.reconnectAttempts}/${RECONNECT_MAX_ATTEMPTS} em ${delayMs}ms...`);
+                    logger.info('wa.reconnect_scheduled', {
+                        sessionId,
+                        attempt: currentSession.reconnectAttempts,
+                        maxAttempts: RECONNECT_MAX_ATTEMPTS,
+                        delayMs
+                    });
                     currentSession.reconnectTimer = setTimeout(() => {
                         if (sessions[sessionId]) {
                             sessions[sessionId].reconnectTimer = null;
                         }
                         const { connectToWhatsApp } = require('./connection');
                         connectToWhatsApp(sessionId, { isReconnect: true }).catch((err) => {
-                            console.error(`[${sessionId}] Falha na reconexão automática:`, err.message);
+                            logger.error('wa.reconnect_failed', { sessionId, error: err.message });
                         });
                     }, delayMs);
                 }
             } else {
-                console.log(`[${sessionId}] Dispositivo deslogado pelo WhatsApp. Limpando credenciais...`);
+                logger.info('wa.logged_out', { sessionId });
                 const { resetSession } = require('./lifecycle');
-                resetSession(sessionId).catch(err => console.error('Erro ao limpar sessão:', err));
+                resetSession(sessionId).catch(err => logger.error('wa.reset_failed', { sessionId, error: err.message }));
             }
         } else if (connection === 'open') {
             currentSession.isConnecting = false;
-            console.log(`[${sessionId}] Conexão estabelecida com sucesso!`);
+            logger.info('wa.connected', { sessionId });
             currentSession.connectionStatus = 'connected';
             currentSession.qrCodeUrl = null;
             if (currentSession.stableTimer) {
@@ -119,7 +138,7 @@ function createConnectionUpdateHandler(sessionId, sock) {
                 try {
                     await sock.sendPresenceUpdate('available');
                 } catch (error) {
-                    console.error(`[${sessionId}] Falha ao aplicar status online configurado:`, error.message);
+                    logger.error('wa.online_presence_failed', { sessionId, error: error.message });
                 }
             }
         }

@@ -8,6 +8,11 @@ const {
     unwrapBaileysMessageContent
 } = require('./state');
 
+/**
+ * Poda `store.statuses` (TTL de 24h + cap) e, na MESMA passada, poda
+ * `store.statusReceipts`: remove leitores de statuses que saíram da lista
+ * (expirados/descartados) e aplica os caps por chave/leitores.
+ */
 function pruneStatuses(store) {
     if (!store || !Array.isArray(store.statuses)) return;
     const cutoffSec = Math.floor((Date.now() - STATUS_TTL_MS) / 1000);
@@ -15,16 +20,24 @@ function pruneStatuses(store) {
     if (store.statuses.length > MAX_STATUS_MESSAGES) {
         store.statuses = store.statuses.slice(store.statuses.length - MAX_STATUS_MESSAGES);
     }
-    pruneStatusReceipts(store);
+    pruneStatusReceipts(store, store.statuses);
 }
 
 /**
- * P1-3: limita `store.statusReceipts` para não crescer indefinidamente.
- * Mantém no máximo `STATUS_RECEIPTS_MAX_KEYS` statuses conhecidos (os mais
- * recentes) e no máximo `STATUS_RECEIPTS_MAX_PER_STATUS` leitores por status.
+ * P1-3: limita `store.statusReceipts`. Quando recebe `liveStatuses` (array de
+ * statuses ainda válidos), remove primeiro os leitores de statuses que não
+ * existem mais; em seguida mantém no máximo `STATUS_RECEIPTS_MAX_KEYS` statuses
+ * conhecidos (os mais recentes) e `STATUS_RECEIPTS_MAX_PER_STATUS` leitores por
+ * status.
  */
-function pruneStatusReceipts(store) {
+function pruneStatusReceipts(store, liveStatuses = null) {
     if (!store || !store.statusReceipts || typeof store.statusReceipts !== 'object') return;
+    if (Array.isArray(liveStatuses)) {
+        const liveIds = new Set(liveStatuses.map((entry) => entry?.id).filter(Boolean));
+        for (const key of Object.keys(store.statusReceipts)) {
+            if (!liveIds.has(key)) delete store.statusReceipts[key];
+        }
+    }
     const keys = Object.keys(store.statusReceipts);
     if (keys.length > STATUS_RECEIPTS_MAX_KEYS) {
         const keep = new Set(keys.slice(keys.length - STATUS_RECEIPTS_MAX_KEYS));

@@ -1,16 +1,47 @@
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
 const { BASE_DIR, WEBHOOKS_FILE, SESSION_SETTINGS_FILE, sessions } = require('./state');
 const { isValidSessionId, resolveInsideBase } = require('../utils/sessionId');
+const {
+    writeFileAtomic,
+    mutateJsonFile,
+    removeFileSerialized,
+    serializeJson
+} = require('../utils/atomicWrite');
 
-function getWebhooks() {
-    if (!fs.existsSync(WEBHOOKS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(WEBHOOKS_FILE, 'utf8')); } catch (e) { return {}; }
+// P1-3: toda escrita dos JSONs de estado (webhooks.json, session_settings.json e
+// labels_<id>.json) passa por escrita atômica (temp + fsync + rename) e é
+// serializada por arquivo (fila em memória em `utils/atomicWrite`). As mutações
+// lógicas usam `mutateJsonFile` (leitura-modificação-escrita DENTRO da fila), de
+// modo que chamadas concorrentes não perdem atualização. O formato gravado é
+// idêntico ao histórico (`JSON.stringify(data, null, 2)`).
+
+function readJsonFile(file) {
+    if (!fs.existsSync(file)) return {};
+    try {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+        return {};
+    }
 }
 
+/** Mutação serializada de um JSON de estado (retorna Promise do novo doc). */
+function mutateJson(file, mutator) {
+    return mutateJsonFile(file, mutator, { read: readJsonFile, serialize: serializeJson });
+}
+
+function getWebhooks() {
+    return readJsonFile(WEBHOOKS_FILE);
+}
+
+/**
+ * P1-3: grava webhooks.json de forma atômica e serializada.
+ * Retorna uma Promise (a ordem entre chamadas concorrentes é garantida);
+ * `await` é opcional para os chamadores síncronos históricos.
+ */
 function saveWebhooks(data) {
-    fs.writeFileSync(WEBHOOKS_FILE, JSON.stringify(data, null, 2));
+    return writeFileAtomic(WEBHOOKS_FILE, serializeJson(data));
 }
 
 function getWebhook(sessionId) {
@@ -29,39 +60,39 @@ function getWebhook(sessionId) {
 }
 
 function setWebhook(sessionId, url, secret, options = {}) {
-    const data = getWebhooks();
-    if (secret) {
-        data[sessionId] = {
-            url,
-            secret,
-            signMode: options.signMode || 'simple',
-            secretHeader: options.secretHeader
-        };
-    } else {
-        data[sessionId] = url;
-    }
-    saveWebhooks(data);
+    const entry = secret
+        ? { url, secret, signMode: options.signMode || 'simple', secretHeader: options.secretHeader }
+        : url;
+    // RMW serializado: retorno continua síncrono (void), gravação em segundo plano.
+    return mutateJson(WEBHOOKS_FILE, (data) => {
+        const next = { ...data };
+        next[sessionId] = entry;
+        return next;
+    });
 }
 
 function deleteWebhook(sessionId) {
-    const data = getWebhooks();
-    if (data[sessionId]) {
-        delete data[sessionId];
-        saveWebhooks(data);
-    }
+    return mutateJson(WEBHOOKS_FILE, (data) => {
+        const next = { ...data };
+        delete next[sessionId];
+        return next;
+    });
 }
 
 function getSessionSettings() {
-    if (!fs.existsSync(SESSION_SETTINGS_FILE)) return {};
-    try {
-        const settings = JSON.parse(fs.readFileSync(SESSION_SETTINGS_FILE, 'utf8'));
-        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-            return {};
-        }
-        return settings;
-    } catch (e) {
-        return {};
-    }
+    const settings = readJsonFile(SESSION_SETTINGS_FILE);
+    if (Array.isArray(settings)) return {};
+    return settings;
+}
+
+function setSessionSetting(sessionId, patch) {
+    return mutateJson(SESSION_SETTINGS_FILE, (current) => {
+        const settings = current && !Array.isArray(current) ? current : {};
+        return {
+            ...settings,
+            [sessionId]: { ...settings[sessionId], ...patch }
+        };
+    });
 }
 
 function getOnlineStatus(sessionId) {
@@ -69,9 +100,7 @@ function getOnlineStatus(sessionId) {
 }
 
 async function setOnlineStatus(sessionId, showOnline) {
-    const settings = getSessionSettings();
-    settings[sessionId] = { ...settings[sessionId], showOnline };
-    fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
+    await setSessionSetting(sessionId, { showOnline });
 
     const session = sessions[sessionId];
     if (session?.connectionStatus === 'connected' && session.sock) {
@@ -97,14 +126,12 @@ function setButtonSettings(sessionId, { mode, fallbackTimeoutMs }) {
     const cleanMode = validModes.includes(mode) ? mode : 'smart_fallback';
     const cleanTimeout = Math.max(3000, Math.min(60000, Number(fallbackTimeoutMs) || 12000));
 
-    const settings = getSessionSettings();
-    settings[sessionId] = {
-        ...settings[sessionId],
-        buttonMode: cleanMode,
+    // RMW serializado em segundo plano (retorno síncrono histórico preservado).
+    setSessionSetting(sessionId, { buttonMode: cleanMode, fallbackTimeoutMs: cleanTimeout }).catch(() => {});
+    return {
+        mode: cleanMode,
         fallbackTimeoutMs: cleanTimeout
     };
-    fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
-    return getButtonSettings(sessionId);
 }
 
 // Secret do webhook por sessão: retorna { secret, mode } ou null se não cadastrado.
@@ -150,16 +177,16 @@ function buildWebhookHeaders(secretInfo, body) {
 function getPersistedLabels(sessionId) {
     if (!isValidSessionId(sessionId)) return {};
     const file = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
-    if (!fs.existsSync(file)) return {};
-    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; }
+    return readJsonFile(file);
 }
 
+/** P1-3: escrita atômica serializada de labels_<id>.json (retorna Promise). */
 function savePersistedLabels(sessionId, labels) {
     if (!isValidSessionId(sessionId)) {
         throw new Error('sessionId inválido: labels não foram gravados.');
     }
     const file = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
-    fs.writeFileSync(file, JSON.stringify(labels, null, 2));
+    return writeFileAtomic(file, serializeJson(labels));
 }
 
 /**
@@ -169,30 +196,42 @@ function savePersistedLabels(sessionId, labels) {
  * Identificadores inválidos não tocam no filesystem.
  * @returns {{ webhook: boolean, settings: boolean, labels: boolean }}
  */
-function resetSessionData(sessionId) {
+async function resetSessionData(sessionId) {
     const result = { webhook: false, settings: false, labels: false };
     if (!isValidSessionId(sessionId)) return result;
 
+    const pending = [];
+
     const webhooks = getWebhooks();
     if (Object.prototype.hasOwnProperty.call(webhooks, sessionId)) {
-        delete webhooks[sessionId];
-        saveWebhooks(webhooks);
+        pending.push(mutateJson(WEBHOOKS_FILE, (data) => {
+            const next = { ...data };
+            delete next[sessionId];
+            return next;
+        }).catch(() => {}));
         result.webhook = true;
     }
 
     const settings = getSessionSettings();
     if (Object.prototype.hasOwnProperty.call(settings, sessionId)) {
-        delete settings[sessionId];
-        fs.writeFileSync(SESSION_SETTINGS_FILE, JSON.stringify(settings, null, 2));
+        pending.push(mutateJson(SESSION_SETTINGS_FILE, (data) => {
+            const next = { ...data };
+            delete next[sessionId];
+            return next;
+        }).catch(() => {}));
         result.settings = true;
     }
 
     const labelsFile = resolveInsideBase(BASE_DIR, `labels_${sessionId}.json`);
     if (fs.existsSync(labelsFile)) {
-        fs.rmSync(labelsFile, { force: true });
+        // Remoção serializada na mesma fila das escritas de labels (aguardada).
+        pending.push(removeFileSerialized(labelsFile).catch(() => {
+            try { fs.rmSync(labelsFile, { force: true }); } catch (_) {}
+        }));
         result.labels = true;
     }
 
+    await Promise.all(pending);
     return result;
 }
 

@@ -4,6 +4,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
 const { resolveJid } = require('../http/jid');
+const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -38,14 +39,17 @@ textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireC
         if (typingDelay && parseInt(typingDelay, 10) > 0) {
             const delayMs = parseInt(typingDelay, 10);
             const startTyping = Date.now();
-            console.log(`\n[${req.params.sessionId}] Simulando digitação por ${delayMs} ms para ${jid}...`);
+            logger.debug('messages.typing_start', { sessionId: req.params.sessionId, delayMs });
             await sock.sendPresenceUpdate('composing', jid);
             await new Promise(resolve => setTimeout(resolve, delayMs));
             await sock.sendPresenceUpdate('paused', jid).catch(() => {});
-            console.log(`[${req.params.sessionId}] Digitação finalizada após ${Date.now() - startTyping} ms. Enviando mensagem...`);
+            logger.debug('messages.typing_end', {
+                sessionId: req.params.sessionId,
+                durationMs: Date.now() - startTyping
+            });
         }
-        
-        console.log(`[${req.params.sessionId}] Enviando para JID resolvido: ${jid}`);
+
+        logger.debug('messages.text_sending', { sessionId: req.params.sessionId });
         // Baileys 7.x exige o conteúdo (.message) da mensagem citada; um objeto
         // "quoted" só com key dispara "Cannot read properties of undefined (reading 'undefined')".
         // Buscamos a mensagem original no store e só citamos se conseguirmos resolvê-la.
@@ -55,14 +59,18 @@ textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireC
             if (quotedMsg && quotedMsg.message) {
                 options = { quoted: quotedMsg };
             } else {
-                console.warn(`[${req.params.sessionId}] quotedId ${quotedId} não encontrado no store; enviando sem citação.`);
+                logger.warn('messages.quoted_not_found', { sessionId: req.params.sessionId, quotedId });
             }
         }
 
         const result = await sock.sendMessage(jid, { text: message }, options);
         res.json({ success: true, resolvedJid: jid, result });
     } catch (error) {
-        console.error(`[${req.params.sessionId}] messages/text falhou. body=${JSON.stringify(req.body)} ::`, error);
+        // P1-3: NUNCA logar `req.body` (contém telefone e texto = PII).
+        logger.error('messages.text_failed', {
+            sessionId: req.params.sessionId,
+            error: error.message
+        });
         res.status(500).json({ error: 'Falha ao enviar mensagem.', detail: error.message });
     }
 });

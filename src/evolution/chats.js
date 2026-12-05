@@ -3,6 +3,7 @@ const router = express.Router();
 const { formatJid } = require('../http/jid');
 const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 const { handleFindContacts } = require('./findContactsHelper');
+const { buildContactResolver } = require('../whatsapp/contactsBatch');
 
 // ==========================================
 // CHAT E PRESENÇA (Evolution Compat)
@@ -16,6 +17,7 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
         const sock = whatsapp.getSocket(instance);
         const store = whatsapp.getStore(instance);
         const list = Array.isArray(numbers) ? numbers : [numbers];
+
 
         const results = [];
         for (const num of list) {
@@ -65,6 +67,8 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
                 if (!pushName && store?.chats?.[jid]) {
                     pushName = store.chats[jid].pushName || null;
                 }
+                // P1-3: `findGlobalPushName` usa resumo por sessão (não varre o
+                // histórico inteiro por número); identidade via memória + diretório.
                 if (!pushName) {
                     pushName = whatsapp.findGlobalPushName(jid) || null;
                 }
@@ -163,7 +167,10 @@ router.post('/chat/findChats/:instance', validateInstanceParam, requireConnectio
     try {
         const { instance } = req.params;
         const store = whatsapp.getStore(instance);
-        const chats = Object.values(store.chats || {}).map(c => {
+        const chatList = Object.values(store.chats || {});
+        // P1-3: pushName resolvido em LOTE (índice em memória) — sem O(n²).
+        const resolver = buildContactResolver(chatList.map((c) => c?.id).filter(Boolean));
+        const chats = chatList.map(c => {
             const jid = c.id;
             const msgs = store.messages?.[jid] || [];
             const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
@@ -171,7 +178,7 @@ router.post('/chat/findChats/:instance', validateInstanceParam, requireConnectio
             const contact = store.contacts?.[jid] || (cleanNum ? store.contacts?.[cleanNum] : null);
             const pushName = contact?.notify
                 || (!lastMsg?.key?.fromMe ? lastMsg?.pushName : null)
-                || whatsapp.findGlobalPushName(jid)
+                || resolver.getPushName(jid)
                 || c.pushName
                 || c.name
                 || null;

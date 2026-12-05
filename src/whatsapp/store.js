@@ -12,6 +12,7 @@ const { getPersistedLabels, savePersistedLabels } = require('./persistence');
 const { sendWebhook } = require('./webhooks');
 const { indexLidPair, indexGroupParticipants, mergeContact, rememberPushName } = require('./contacts');
 const { recordStatusMessage, recordStatusReceipt } = require('./statuses');
+const { logger } = require('../utils/logger');
 
 function pushMessageWithLimit(store, msg) {
     const jid = msg?.key?.remoteJid;
@@ -45,7 +46,7 @@ function bindLabelEvents(ev, store, sessionId) {
         }
         savePersistedLabels(sessionId, store.labels);
         sendWebhook(sessionId, 'labels.edit', label);
-        console.log(`[${sessionId}] Label atualizado:`, label.name);
+        logger.info('labels.updated', { sessionId, labelId: label.id });
     });
 
     ev.on('labels.association', ({ type, association }) => {
@@ -102,7 +103,7 @@ function createStore(sessionId, authDb) {
             try {
                 authDb.saveStoreSnapshot(store);
             } catch (err) {
-                console.error(`[${sessionId}] Falha ao persistir snapshot da store:`, err.message);
+                logger.error('store.snapshot_failed', { sessionId, error: err.message });
             }
         },
         scheduleStoreSave: () => {
@@ -115,7 +116,7 @@ function createStore(sessionId, authDb) {
                 try {
                     authDb.saveStoreSnapshot(store);
                 } catch (err) {
-                    console.error(`[${sessionId}] Falha ao persistir snapshot da store:`, err.message);
+                    logger.error('store.snapshot_failed', { sessionId, error: err.message });
                 }
             }, STORE_SAVE_DEBOUNCE_MS);
             if (typeof saveTimer.unref === 'function') {
@@ -146,22 +147,13 @@ function createStore(sessionId, authDb) {
 
             ev.on('messages.upsert', async (m) => {
                 const allMessages = Array.isArray(m?.messages) ? m.messages : [];
-                const statusMessages = [];
-                const regularMessages = [];
-
-                for (const msg of allMessages) {
-                    try {
-                        const rj = msg?.key?.remoteJid;
-                        const fm = msg?.key?.fromMe;
-                        const txt = msg?.message?.conversation || msg?.message?.extendedTextMessage?.text || Object.keys(msg?.message || {})[0] || '';
-                        console.log(`[${sessionId}][DEBUG-RECV] fromMe=${fm} remoteJid=${rj} pushName=${msg?.pushName || ''} text=${JSON.stringify(txt)}`);
-                    } catch (_) {}
-                    if (isStatusJid(msg?.key?.remoteJid)) {
-                        statusMessages.push(msg);
-                    } else {
-                        regularMessages.push(msg);
-                    }
-                }
+                // P1-3: sem log de conteúdo/PII (o antigo `[DEBUG-RECV]` imprimia
+                // pushName e texto). Só a contagem agregada, em nível debug.
+                logger.debug('messages.upsert.received', { sessionId, total: allMessages.length, type: m?.type || null });
+                // Statuses desviam para `status.upsert`; o restante segue para
+                // `messages.upsert`, como antes.
+                const statusMessages = allMessages.filter((msg) => isStatusJid(msg?.key?.remoteJid));
+                const regularMessages = allMessages.filter((msg) => !isStatusJid(msg?.key?.remoteJid));
 
                 if (statusMessages.length > 0) {
                     for (const sMsg of statusMessages) {
@@ -231,6 +223,8 @@ function createStore(sessionId, authDb) {
                         markMessageDelivered(sessionId, item.key.id);
                     }
                     if (isStatusJid(item?.key?.remoteJid) && item?.key?.id) {
+                        // P1-3: `recordStatusReceipt` aplica os caps; a poda por
+                        // TTL/orfãos roda em `pruneStatuses`.
                         recordStatusReceipt(store, item);
                         sendWebhook(sessionId, 'status.receipt', item);
                     }
@@ -333,7 +327,7 @@ function createStore(sessionId, authDb) {
         }
     }
     if (backfilled > 0 || contactsSynced > 0) {
-        console.log(`[${sessionId}] Backfill: ${contactsSynced} contato(s) sincronizados e ${backfilled} pushName(s) atualizados a partir do histórico.`);
+        logger.info('store.backfill', { sessionId, contactsSynced, pushNamesUpdated: backfilled });
         if (backfilled > 0) store.scheduleStoreSave();
     }
 

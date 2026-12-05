@@ -15,14 +15,23 @@
 
 const DEFAULT_MAX_ENTRIES = 5000;
 
-function createBoundedCache({ maxEntries = DEFAULT_MAX_ENTRIES, ttlMs = 0, now = Date.now } = {}) {
+// `Date.now` dinâmico: lê o relógio a cada chamada (permite override em testes
+// com fake timers e mantém a expiração correta em execuções longas).
+function defaultNow() {
+    return Date.now();
+}
+
+function createBoundedCache({ maxEntries = DEFAULT_MAX_ENTRIES, ttlMs = 0, now = defaultNow } = {}) {
     const max = Math.max(1, Math.floor(maxEntries) || DEFAULT_MAX_ENTRIES);
     const ttl = Number(ttlMs) > 0 ? Math.floor(ttlMs) : 0;
     /** @type {Map<string, { value: any, expiresAt: number }>} */
     const map = new Map();
 
+    // TTL por entrada: vale mesmo quando o cache não tem `ttlMs` global (entradas
+    // com `expiresAt` = 0 nunca expiram). `set` já grava `expiresAt` com o TTL
+    // efetivo (global ou custom), então a checagem é sempre por entrada.
     function isExpired(entry, at) {
-        return ttl > 0 && entry.expiresAt <= at;
+        return entry.expiresAt > 0 && entry.expiresAt <= at;
     }
 
     function touch(key, entry) {
@@ -62,7 +71,7 @@ function createBoundedCache({ maxEntries = DEFAULT_MAX_ENTRIES, ttlMs = 0, now =
     function set(key, value, customTtlMs) {
         const at = now();
         const effectiveTtl = Number(customTtlMs) > 0 ? Math.floor(customTtlMs) : ttl;
-        const entry = { value, expiresAt: effectiveTtl > 0 ? at + effectiveTtl : 0 };
+        const entry = { value, expiresAt: effectiveTtl > 0 ? at + effectiveTtl : 0, at, ttlMs: effectiveTtl };
         if (map.has(key)) map.delete(key);
         map.set(key, entry);
         evictIfNeeded();
@@ -74,7 +83,8 @@ function createBoundedCache({ maxEntries = DEFAULT_MAX_ENTRIES, ttlMs = 0, now =
     }
 
     function sweep() {
-        if (ttl <= 0) return 0;
+        // Sem TTL global ainda pode haver entradas com TTL customizado.
+        if (ttl <= 0 && map.size === 0) return 0;
         const at = now();
         let removed = 0;
         for (const [key, entry] of map) {
@@ -86,9 +96,21 @@ function createBoundedCache({ maxEntries = DEFAULT_MAX_ENTRIES, ttlMs = 0, now =
         return removed;
     }
 
+    /** Metadados internos de uma entrada viva (`{ at, expiresAt, ttlMs }`) — diagnóstico/testes. */
+    function getMeta(key) {
+        const entry = map.get(key);
+        if (!entry) return undefined;
+        if (isExpired(entry, now())) {
+            map.delete(key);
+            return undefined;
+        }
+        return { value: entry.value, expiresAt: entry.expiresAt, ttlMs: entry.ttlMs || 0 };
+    }
+
     return {
         get,
         has,
+        getMeta,
         set,
         delete: remove,
         remove,

@@ -3,6 +3,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid } = require('../http/jid');
 const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
+const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -108,7 +109,7 @@ async function handleSendButtons(req, res) {
                         sendMainText: false // O texto já foi no botão, envia apenas o código puro isolado
                     });
                 } catch (err) {
-                    console.error(`[${sessionId}] Erro no envio secundário (dual):`, err.message);
+                    logger.error('buttons.dual_send_failed', { sessionId, error: err.message });
                 }
             }, 600);
         }
@@ -117,7 +118,11 @@ async function handleSendButtons(req, res) {
         if (activeMode === 'smart_fallback') {
             whatsapp.waitForDeliveryAck(sessionId, msg.key.id, activeTimeout).then(async (delivered) => {
                 if (!delivered) {
-                    console.warn(`[${sessionId}] ⚠️ Botão ${msg.key.id} para ${jid} não confirmou entrega (2 checks) em ${activeTimeout}ms. Disparando fallback em texto!`);
+                    logger.warn('buttons.delivery_unconfirmed', {
+                        sessionId,
+                        messageId: msg.key.id,
+                        timeoutMs: activeTimeout
+                    });
                     try {
                         await sendFallbackTextAndCodes(sock, jid, {
                             title,
@@ -127,11 +132,13 @@ async function handleSendButtons(req, res) {
                             sendMainText: true
                         });
                     } catch (err) {
-                        console.error(`[${sessionId}] Falha ao enviar fallback automático:`, err.message);
+                        logger.error('buttons.fallback_failed', { sessionId, error: err.message });
                     }
                 } else {
-                    console.log(`[${sessionId}] ✓ Botão ${msg.key.id} confirmado pelo aparelho de destino (2 checks).`);
+                    logger.debug('buttons.delivery_confirmed', { sessionId, messageId: msg.key.id });
                 }
+            }).catch((err) => {
+                logger.error('buttons.ack_wait_failed', { sessionId, error: err.message });
             });
         }
 
@@ -144,7 +151,7 @@ async function handleSendButtons(req, res) {
             buttonsCount: formattedButtons.length
         });
     } catch (error) {
-        console.error('Erro ao enviar botões:', error);
+        logger.error('buttons.send_failed', { error: error.message });
         res.status(500).json({ error: 'Falha ao enviar botões.', detail: error.message });
     }
 }

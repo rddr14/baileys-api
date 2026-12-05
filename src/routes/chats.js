@@ -4,6 +4,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid, matchPhone } = require('../http/jid');
 const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../http/messagePreview');
+const { buildContactResolver } = require('../whatsapp/contactsBatch');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -199,17 +200,30 @@ listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, 
             }
         }
 
+        // P1-3: resolve identidades em LOTE (1 consulta por bloco no diretório
+        // global) + índice em memória de pushName — sem N+1/O(n²) por contato.
+        const contactList = Object.values(store.contacts || {});
+        const chatList = Object.values(store.chats || {});
+        const resolver = buildContactResolver([
+            ...contactList
+                .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
+                .map((c) => c.id),
+            ...chatList
+                .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
+                .map((c) => c.id)
+        ]);
+
         const uniqueContactsMap = new Map();
-        for (const c of Object.values(store.contacts || {})) {
+        for (const c of contactList) {
             if (c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid')) {
                 const jid = c.id;
                 const contactNumber = jid.split('@')[0] || '';
                 const lidRecord = c.lid ? lidInfo.get(c.lid) : null;
-                const dir = whatsapp.globalDirectory.resolveIdentity(jid);
+                const dir = resolver.getIdentity(jid);
                 const contactName = c.name || lidRecord?.name || dir?.name || c.notify || lidRecord?.notify || c.verifiedName || null;
                 let contactPushName = c.notify || lidRecord?.notify || dir?.pushName || null;
                 if (!contactPushName) {
-                    contactPushName = whatsapp.findGlobalPushName(jid) || contactName || null;
+                    contactPushName = resolver.getPushName(jid) || contactName || null;
                 }
                 if (!uniqueContactsMap.has(jid)) {
                     uniqueContactsMap.set(jid, {
@@ -237,13 +251,13 @@ listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, 
             }
         }
 
-        for (const c of Object.values(store.chats || {})) {
+        for (const c of chatList) {
             if (c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid')) {
                 const jid = c.id;
                 const contactNumber = jid.split('@')[0] || '';
-                const dir = whatsapp.globalDirectory.resolveIdentity(jid);
+                const dir = resolver.getIdentity(jid);
                 const chatName = c.name || dir?.name || null;
-                const chatPushName = whatsapp.findGlobalPushName(jid) || dir?.pushName || chatName;
+                const chatPushName = resolver.getPushName(jid) || dir?.pushName || chatName;
                 if (!uniqueContactsMap.has(jid)) {
                     uniqueContactsMap.set(jid, {
                         id: jid,

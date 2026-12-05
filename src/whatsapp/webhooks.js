@@ -2,6 +2,18 @@ const axios = require('axios');
 const { getWebhook, getWebhookSecret, buildWebhookHeaders } = require('./persistence');
 const { assertSafeWebhookUrl } = require('../utils/ssrf');
 const { createWebhookQueue } = require('./webhookQueue');
+const { logger } = require('../utils/logger');
+
+// P1-3: logs de webhook não expõem URL completa (pode conter token/segredo na
+// query) nem o payload (PII). Mantém apenas origem + caminho, com query omitida.
+function maskWebhookUrl(url) {
+    try {
+        const parsed = new URL(String(url));
+        return `${parsed.origin}${parsed.pathname}`;
+    } catch (_) {
+        return '[invalid-url]';
+    }
+}
 
 const WEBHOOK_TIMEOUT_MS = Number(process.env.WEBHOOK_TIMEOUT_MS) || 10000;
 const WEBHOOK_MAX_REDIRECTS = 3; // >= 3 preserva o comportamento histórico (axios padrão = 5)
@@ -82,7 +94,7 @@ async function sendWebhook(sessionId, event, data) {
     });
 
     if (delivered) {
-        console.log(`[${sessionId}] Webhook disparado com sucesso (${event}) para ${url}`);
+        logger.debug('webhook.delivered', { sessionId, event, target: maskWebhookUrl(url) });
     }
     return delivered;
 }

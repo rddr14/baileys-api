@@ -1,79 +1,26 @@
 const globalDirectory = require('../globalDirectory');
 const { sessions, normalizeUserJid } = require('./state');
+const { findGlobalPushNameFast } = require('./contactsBatch');
 
 function getStore(sessionId) {
     if (!sessions[sessionId]) return null;
     return sessions[sessionId].store;
 }
 
+/**
+ * Resolve o pushName de um número/JID/LID olhando o diretório global (match em
+ * lote) e um resumo em memória por sessão (P1-3). Substitui a varredura por JID
+ * de todas as mensagens/contatos — O(sessões) por chamada, sem O(n²).
+ * Mesma assinatura e mesmo contrato de retorno (`string | null`).
+ */
 function findGlobalPushName(phoneOrJidOrLid, excludeSessionId = null) {
     if (!phoneOrJidOrLid) return null;
-
-    const resolved = globalDirectory.resolveIdentity(phoneOrJidOrLid);
-    if (resolved?.pushName || resolved?.name) {
-        return resolved.pushName || resolved.name;
-    }
-
-    const rawStr = String(phoneOrJidOrLid);
-    if (rawStr.includes('@lid')) {
-        const lidKey = globalDirectory.normalizeLid(rawStr) || rawStr;
-        for (const [sessId, sess] of Object.entries(sessions)) {
-            if (sessId === excludeSessionId) continue;
-            const c = sess?.store?.contacts?.[lidKey];
-            if (c?.notify && !globalDirectory.isInvalidName(c.notify)) return c.notify;
-            if (c?.name && !globalDirectory.isInvalidName(c.name)) return c.name;
-        }
+    try {
+        return findGlobalPushNameFast(phoneOrJidOrLid, excludeSessionId) || null;
+    } catch (_) {
+        // Nunca derruba o chamador (rotas de perfil/contatos).
         return null;
     }
-
-    const cleanNumber = rawStr.replace(/@.*/g, '').replace(/[^0-9]/g, '');
-    if (!cleanNumber) return null;
-    const jid = `${cleanNumber}@s.whatsapp.net`;
-    const last8 = cleanNumber.length >= 8 ? cleanNumber.slice(-8) : cleanNumber;
-
-    // 1. Verifica se alguma sessão conectada é do próprio dono deste número
-    for (const [, sess] of Object.entries(sessions)) {
-        const creds = sess?.sock?.authState?.creds;
-        const me = creds?.me;
-        if (me?.name) {
-            const mePhone = me.id ? me.id.split(':')[0].split('@')[0] : '';
-            if (mePhone === cleanNumber || (mePhone.length >= 8 && cleanNumber.length >= 8 && mePhone.slice(-8) === last8)) {
-                return me.name;
-            }
-        }
-    }
-
-    // 2. Procura nas outras sessões ativas (mensagens recebidas com pushName ou contatos)
-    for (const [sessId, sess] of Object.entries(sessions)) {
-        if (sessId === excludeSessionId) continue;
-        const store = sess?.store;
-        if (!store) continue;
-
-        // Verifica mensagens recebidas deste número
-        for (const targetKey of [jid, cleanNumber]) {
-            const msgs = store.messages?.[targetKey];
-            if (msgs && Array.isArray(msgs)) {
-                for (let i = msgs.length - 1; i >= 0; i--) {
-                    if (!msgs[i].key?.fromMe && msgs[i].pushName && !globalDirectory.isInvalidName(msgs[i].pushName)) {
-                        return msgs[i].pushName;
-                    }
-                }
-            }
-        }
-
-        // Verifica contatos das outras sessões
-        for (const targetKey of [jid, cleanNumber]) {
-            const c = store.contacts?.[targetKey];
-            if (c?.notify && c.notify !== c.name && !globalDirectory.isInvalidName(c.notify)) {
-                return c.notify;
-            }
-            if (c?.name && !globalDirectory.isInvalidName(c.name)) {
-                return c.name;
-            }
-        }
-    }
-
-    return null;
 }
 
 /**
