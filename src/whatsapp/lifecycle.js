@@ -4,7 +4,7 @@ const { createGracefulShutdown } = require('../http/shutdown');
 const { assertValidSessionId } = require('../utils/sessionId');
 const { shutdownWebhookQueue, clearWebhookSession } = require('./webhooks');
 
-const { BASE_DIR, sessions } = require('./state');
+const { BASE_DIR, sessions, clearSessionDeliveryState, stopMemoryCacheSweep } = require('./state');
 
 // P1-1: flag de desligamento consultada pelo connectionHandler para NÃO agendar
 // reconexões. Exposto como getter para refletir sempre o valor atual.
@@ -56,6 +56,20 @@ async function closeSessionResources(sessionId) {
 }
 
 /**
+ * Remove resíduos da sessão nos mapas em memória (P1-3): ACKs/entregas
+ * pendentes, métricas da fila de webhooks, tokens SSE pendentes e caches de
+ * grupo. Nunca lança (best-effort).
+ */
+function clearSessionMemoryState(sessionId) {
+    try { clearSessionDeliveryState(sessionId); } catch (_) {}
+    try { clearWebhookSession(sessionId); } catch (_) {}
+    try {
+        const { clearSseTokensMatching } = require('../http/sseTokens');
+        clearSseTokensMatching((token) => token.startsWith(`${sessionId}.`));
+    } catch (_) {}
+}
+
+/**
  * Reset (ex.: `loggedOut` / 401): fecha socket + SQLite e apaga SOMENTE o SQLite
  * de auth (.db, -wal, -shm) e o estado em memória. PRESERVA webhooks.json,
  * session_settings.json e labels_<sessionId>.json para o próximo QR.
@@ -64,6 +78,7 @@ async function resetSession(sessionId) {
     assertValidSessionId(sessionId);
     await closeSessionResources(sessionId);
     deleteSQLiteSession(sessionId, BASE_DIR);
+    clearSessionMemoryState(sessionId);
 }
 
 /**
@@ -79,10 +94,8 @@ async function deleteSession(sessionId) {
     } catch (err) {
         console.error(`[${sessionId}] Falha ao remover dados persistidos da sessão:`, err.message);
     }
-    // P1-2: limpa métricas em memória da sessão (evita acumulo indefinido).
-    try {
-        clearWebhookSession(sessionId);
-    } catch (_) {}
+    // P1-3: limpa resíduos em memória da sessão (ACKs, métricas, tokens SSE).
+    clearSessionMemoryState(sessionId);
 }
 
 // Shutdown gracioso testável (lógica em src/http/shutdown.js; aqui só o wiring).
@@ -106,7 +119,11 @@ function setShutdownHandler(handler) {
 
 // Handler padrão (sem servidor HTTP): fecha sessões/SQLite, para a fila de
 // webhooks e sai.
-shutdownHandler = createGracefulShutdown({ sessions, stopWebhookQueue: shutdownWebhookQueue });
+shutdownHandler = createGracefulShutdown({
+    sessions,
+    stopTimers: [() => { stopMemoryCacheSweep(); }],
+    stopWebhookQueue: shutdownWebhookQueue
+});
 
 process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));

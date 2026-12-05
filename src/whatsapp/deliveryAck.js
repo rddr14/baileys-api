@@ -1,11 +1,14 @@
-const { pendingDeliveryAcks, deliveredMessageIds } = require('./state');
+const { pendingDeliveryAcks, deliveredMessageIds, DELIVERED_MESSAGE_IDS_TTL_MS } = require('./state');
+
+// `deliveredMessageIds` é um cache LIMITADO (cap + TTL de 2 min por entrada) da
+// P1-3, com API de Map (`set`/`has`/`delete`/`size`/`sweep`). O TTL substitui
+// o antigo `setTimeout` por mensagem (que criava um timer por ACK). A API
+// pública do módulo (`markMessageDelivered`/`waitForDeliveryAck`) não muda.
 
 function markMessageDelivered(sessionId, messageId) {
     if (!messageId) return;
     const key = `${sessionId}:${messageId}`;
-    deliveredMessageIds.add(key);
-    const cleanupTimer = setTimeout(() => deliveredMessageIds.delete(key), 120000); // Limpa cache após 2 min
-    if (typeof cleanupTimer.unref === 'function') cleanupTimer.unref();
+    deliveredMessageIds.set(key, true, DELIVERED_MESSAGE_IDS_TTL_MS);
 
     if (pendingDeliveryAcks.has(key)) {
         const resolveFn = pendingDeliveryAcks.get(key);

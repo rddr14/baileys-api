@@ -37,6 +37,7 @@ const {
     stripUndefined
 } = require('./webhookQueueHelpers');
 const { createMetricsStore } = require('./webhookQueueMetrics');
+const { logger: defaultLogger } = require('../utils/logger');
 
 /**
  * @param {object} [options] overrides sobre env/defaults (útil em testes).
@@ -67,7 +68,7 @@ function createWebhookQueue(options = {}) {
     const clearTimer = typeof config.clearTimer === 'function' ? config.clearTimer : clearTimeout;
     const onDropped = typeof config.onDropped === 'function' ? config.onDropped : null;
     let onSettled = typeof config.onSettled === 'function' ? config.onSettled : null;
-    const logger = config.logger || console;
+    const logger = config.logger || defaultLogger;
 
     const metrics = createMetricsStore({ now });
     const queue = [];          // itens aguardando envio
@@ -86,7 +87,7 @@ function createWebhookQueue(options = {}) {
         try {
             if (onDropped) onDropped(info);
             if (logger && typeof logger.warn === 'function') {
-                logger.warn(`[${item.sessionId}] Webhook descartado (fila cheia): ${item.event} — ${reason}`);
+                logger.warn(`[${item.sessionId}] Webhook descartado (fila cheia): ${item.event}`, { reason });
             }
         } catch (_) {}
         return info;
@@ -165,7 +166,12 @@ function createWebhookQueue(options = {}) {
                     retryMaxDelayMs
                 }, random);
                 if (logger && typeof logger.warn === 'function') {
-                    logger.warn(`[${item.sessionId}] Retentando webhook (${item.event}) tentativa ${attemptNo}/${config.maxRetries} em ${delayMs}ms: ${sanitizeMessage(outcome.error)}`);
+                    logger.warn(`[${item.sessionId}] Retentando webhook (${item.event})`, {
+                        attempt: attemptNo,
+                        maxRetries: config.maxRetries,
+                        delayMs,
+                        error: sanitizeMessage(outcome.error)
+                    });
                 }
                 const retryTimer = setTimer(() => {
                     timers.delete(retryTimer);

@@ -6,7 +6,7 @@ const { logProductionApiKeyStatus } = require('./apiKeyAuth');
 const { warnIfCorsUnconfigured } = require('./http/cors');
 const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
 const { createGracefulShutdown } = require('./http/shutdown');
-const { sessions } = require('./whatsapp/state');
+const { sessions, startMemoryCacheSweep, stopMemoryCacheSweep } = require('./whatsapp/state');
 const lifecycle = require('./whatsapp/lifecycle');
 const { shutdownWebhookQueue } = require('./whatsapp/webhooks');
 
@@ -42,6 +42,8 @@ if (savedSessionIds.length === 0) {
 let uploadsGcTimer = null;
 if (process.env.NODE_ENV !== 'test') {
     uploadsGcTimer = startUploadsGc({ dir: UPLOADS_DIR });
+    // P1-3: limpeza periódica dos caches em memória (TTL dos ACKs de entrega).
+    startMemoryCacheSweep();
 }
 
 const server = app.listen(PORT, () => {
@@ -60,7 +62,10 @@ const server = app.listen(PORT, () => {
 const gracefulShutdown = createGracefulShutdown({
     sessions,
     getServer: () => server,
-    stopTimers: [() => { if (uploadsGcTimer) clearInterval(uploadsGcTimer); }],
+    stopTimers: [
+        () => { if (uploadsGcTimer) clearInterval(uploadsGcTimer); },
+        () => { stopMemoryCacheSweep(); }
+    ],
     stopWebhookQueue: shutdownWebhookQueue
 });
 lifecycle.setShutdownHandler(gracefulShutdown);

@@ -17,11 +17,15 @@ const { getApiKeys } = require('./apiKeyAuth');
 const { createCorsMiddleware } = require('./http/cors');
 const { uploadErrorHandler } = require('./http/uploads');
 const { mountRoutes } = require('./http/mounts');
+const { createRequestContextMiddleware } = require('./http/requestContext');
+const { buildLivenessBody } = require('./routes/health');
 
 function createApp() {
     const app = express();
     const JSON_BODY_LIMIT = process.env.JSON_BODY_LIMIT || '25mb';
 
+    // Correlação de requisições (P1-3): X-Request-Id + log de acesso.
+    app.use(createRequestContextMiddleware());
     app.use(createCorsMiddleware());
     app.use(express.json({ limit: JSON_BODY_LIMIT }));
     app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT, parameterLimit: 10000 }));
@@ -31,9 +35,15 @@ function createApp() {
     // Arquivos estáticos e rotas públicas ficam antes do gate de autenticação.
     app.use(express.static(path.join(__dirname, '../public')));
 
-    // Health check sempre aberto (não exige API key)
+    // Health check sempre aberto (não exige API key). Liveness leve (P1-3):
+    // expõe `uptimeSec`/`timestamp` e responde 503 durante o desligamento.
     app.get('/health', (req, res) => {
-        res.json({ success: true, status: 'ok', apiKeyRequired: getApiKeys().length > 0 });
+        // Getter lazy: evita carregar o domínio de sessões no boot/testes que só
+        // montam o app HTTP.
+        const { isShuttingDown } = require('./whatsapp/lifecycle');
+        const shutting = Boolean(isShuttingDown);
+        const body = buildLivenessBody({ isShuttingDown: shutting, apiKeyRequired: getApiKeys().length > 0 });
+        res.status(shutting ? 503 : 200).json(body);
     });
 
     // Rota amigável para a Documentação RESTful

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 
 const sse = require('./routes/sse');
+const health = require('./routes/health');
 const directory = require('./routes/directory');
 const sessions = require('./routes/sessions');
 const chats = require('./routes/chats');
@@ -12,10 +13,13 @@ const labels = require('./routes/labels');
 const catalog = require('./routes/catalog');
 const statuses = require('./routes/statuses');
 const { createUrlGuardSessionId } = require('./http/sessionUrlGuard');
+const { isShuttingDown } = require('./whatsapp/lifecycle');
 
 // Ordem de montagem preserva exatamente a ordem histórica das rotas registradas.
 // Guard de identificador (P0-1) roda antes de qualquer roteamento dos sub-routers.
 router.use(createUrlGuardSessionId({ entityLabel: 'Sessão' }));
+// Observabilidade autenticada (P1-3): `/api/metrics` sob o gate único de API key.
+router.use(health.createHealthRouter({ isShuttingDown: () => isShuttingDown }));
 router.use(sse);
 router.use(directory);
 router.use(sessions.router);

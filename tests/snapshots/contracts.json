@@ -90,6 +90,7 @@
     }
   },
   "routes": [
+    "GET /metrics",
     "POST /sse-token",
     "GET /atendimento-events/stream",
     "POST /atendimento-events/emit",

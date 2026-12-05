@@ -1,4 +1,12 @@
-const { STATUS_TTL_MS, MAX_STATUS_MESSAGES, isStatusJid, normalizeUserJid, unwrapBaileysMessageContent } = require('./state');
+const {
+    STATUS_TTL_MS,
+    MAX_STATUS_MESSAGES,
+    STATUS_RECEIPTS_MAX_KEYS,
+    STATUS_RECEIPTS_MAX_PER_STATUS,
+    isStatusJid,
+    normalizeUserJid,
+    unwrapBaileysMessageContent
+} = require('./state');
 
 function pruneStatuses(store) {
     if (!store || !Array.isArray(store.statuses)) return;
@@ -6,6 +14,29 @@ function pruneStatuses(store) {
     store.statuses = store.statuses.filter((entry) => !entry.timestamp || entry.timestamp >= cutoffSec);
     if (store.statuses.length > MAX_STATUS_MESSAGES) {
         store.statuses = store.statuses.slice(store.statuses.length - MAX_STATUS_MESSAGES);
+    }
+    pruneStatusReceipts(store);
+}
+
+/**
+ * P1-3: limita `store.statusReceipts` para não crescer indefinidamente.
+ * Mantém no máximo `STATUS_RECEIPTS_MAX_KEYS` statuses conhecidos (os mais
+ * recentes) e no máximo `STATUS_RECEIPTS_MAX_PER_STATUS` leitores por status.
+ */
+function pruneStatusReceipts(store) {
+    if (!store || !store.statusReceipts || typeof store.statusReceipts !== 'object') return;
+    const keys = Object.keys(store.statusReceipts);
+    if (keys.length > STATUS_RECEIPTS_MAX_KEYS) {
+        const keep = new Set(keys.slice(keys.length - STATUS_RECEIPTS_MAX_KEYS));
+        for (const key of keys) {
+            if (!keep.has(key)) delete store.statusReceipts[key];
+        }
+    }
+    for (const id of Object.keys(store.statusReceipts)) {
+        const list = store.statusReceipts[id];
+        if (Array.isArray(list) && list.length > STATUS_RECEIPTS_MAX_PER_STATUS) {
+            store.statusReceipts[id] = list.slice(list.length - STATUS_RECEIPTS_MAX_PER_STATUS);
+        }
     }
 }
 
@@ -113,12 +144,17 @@ function recordStatusReceipt(store, item) {
         };
     } else {
         list.push(receiptEntry);
+        if (list.length > STATUS_RECEIPTS_MAX_PER_STATUS) {
+            list.splice(0, list.length - STATUS_RECEIPTS_MAX_PER_STATUS);
+        }
     }
+    pruneStatusReceipts(store);
     return true;
 }
 
 module.exports = {
     pruneStatuses,
+    pruneStatusReceipts,
     normalizeStatusTimestamp,
     recordStatusMessage,
     recordStatusReceipt

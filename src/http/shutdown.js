@@ -20,10 +20,16 @@
 
 const { closeAllSseClients } = require('./sseClients');
 const globalDirectory = require('../globalDirectory');
+const { logger } = require('../utils/logger');
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10000;
 
 function noop() {}
+
+// P1-3: log estruturado padrão do shutdown (campo `msg` único, sem secrets).
+function defaultShutdownLog(msg, meta) {
+    logger.info(`[shutdown] ${msg}`, meta);
+}
 
 function closeServer(server, log) {
     return new Promise((resolve) => {
@@ -56,7 +62,7 @@ function createGracefulShutdown(options = {}) {
         getServer = () => null,
         stopTimers = [],
         stopWebhookQueue = null,
-        log = (msg) => console.log(msg),
+        log = (msg) => defaultShutdownLog(msg),
         exit = (code) => process.exit(code),
         setTimer = (fn, ms) => setTimeout(fn, ms),
         timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
