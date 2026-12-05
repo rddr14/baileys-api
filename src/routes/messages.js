@@ -1,5 +1,4 @@
 const express = require('express');
-const fs = require('fs');
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
@@ -7,12 +6,17 @@ const { resolveJid } = require('../http/jid');
 const { ValidationCollector, toPhoneJid, digitsOnly, toSafeString } = require('../http/validation');
 const { delayLimits } = require('../http/validationLimits');
 const { logger } = require('../utils/logger');
+const { createContext } = require('../services/context');
+const messaging = require('../services/messaging');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
     { paramName: 'sessionId', entityLabel: 'Sessão' },
     { getSocket: whatsapp.getSocket, getStatus: whatsapp.getStatus }
 );
+
+// P2-3: a montagem de conteúdo Baileys vem de `services/messaging`; os handlers
+// abaixo são adaptadores finos (validação do contrato nativo + serialização).
 const textMediaRouter = express.Router();
 textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireConnection, async (req, res) => {
     try {
@@ -33,8 +37,9 @@ textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireC
         }
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
-        
+        const ctx = createContext(whatsapp, req.params.sessionId);
+        const sock = ctx.socket;
+
         // Valida e corrige o JID via WhatsApp
         let jid;
         try {
@@ -46,31 +51,26 @@ textMediaRouter.post('/:sessionId/messages/text', validateSessionParam, requireC
         // Se informou typingDelay (em ms), simula o digitando com log de tempo
         if (delayMs > 0) {
             const startTyping = Date.now();
-            logger.debug('messages.typing_start', { sessionId: req.params.sessionId, delayMs });
+            logger.debug('messages.typing_start', { sessionId: ctx.sessionId, delayMs });
             await sock.sendPresenceUpdate('composing', jid);
             await new Promise(resolve => setTimeout(resolve, delayMs));
             await sock.sendPresenceUpdate('paused', jid).catch(() => {});
             logger.debug('messages.typing_end', {
-                sessionId: req.params.sessionId,
+                sessionId: ctx.sessionId,
                 durationMs: Date.now() - startTyping
             });
         }
 
-        logger.debug('messages.text_sending', { sessionId: req.params.sessionId });
-        // Baileys 7.x exige o conteúdo (.message) da mensagem citada; um objeto
-        // "quoted" só com key dispara "Cannot read properties of undefined (reading 'undefined')".
-        // Buscamos a mensagem original no store e só citamos se conseguirmos resolvê-la.
-        let options = {};
-        if (quotedId) {
-            const quotedMsg = whatsapp.findMessageById(req.params.sessionId, quotedId);
-            if (quotedMsg && quotedMsg.message) {
-                options = { quoted: quotedMsg };
-            } else {
-                logger.warn('messages.quoted_not_found', { sessionId: req.params.sessionId, quotedId });
-            }
-        }
+        logger.debug('messages.text_sending', { sessionId: ctx.sessionId });
+        // Baileys 7.x exige o conteúdo (.message) da mensagem citada; citamos só
+        // se conseguirmos resolvê-la no store.
+        const options = messaging.resolveQuoted(
+            (id) => whatsapp.findMessageById(ctx.sessionId, id),
+            quotedId,
+            (id) => logger.warn('messages.quoted_not_found', { sessionId: ctx.sessionId, quotedId: id })
+        );
 
-        const result = await sock.sendMessage(jid, { text: message }, options);
+        const result = await messaging.sendText(sock, jid, message, { options });
         res.json({ success: true, resolvedJid: jid, result });
     } catch (error) {
         // P1-3: NUNCA logar `req.body` (contém telefone e texto = PII).
@@ -97,7 +97,8 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
         }
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
+        const ctx = createContext(whatsapp, req.params.sessionId);
+        const sock = ctx.socket;
 
         // Valida e corrige o JID via WhatsApp
         let jid;
@@ -106,61 +107,26 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
         } catch (e) {
             return res.status(422).json({ success: false, error: e.message });
         }
-        
-        console.log(`[${req.params.sessionId}] Enviando mídia para JID resolvido: ${jid}`);
-        
-        let buffer, mimetype, fileName;
 
-        if (file) {
-            buffer = fs.readFileSync(file.path);
-            mimetype = file.mimetype;
-            fileName = file.originalname;
-        } else if (hasInlineBase64) {
-            const rawBase64 = String(base64);
-            const cleanBase64 = rawBase64.includes(';base64,') ? rawBase64.split(';base64,')[1] : rawBase64;
-            buffer = Buffer.from(cleanBase64, 'base64');
-            mimetype = req.body.mimetype || 'application/octet-stream';
-            fileName = req.body.fileName || req.body.filename || 'arquivo';
-        } else {
-            // P2-1: tolera multipart com `file` apenas textual (sem `req.file`).
-            buffer = Buffer.alloc(0);
-            mimetype = req.body.mimetype || 'application/octet-stream';
-            fileName = req.body.fileName || req.body.filename || String(req.body.file);
-        }
-        
-        const messagePayload = {};
-        const mediaType = type || 'document';
+        console.log(`[${ctx.sessionId}] Enviando mídia para JID resolvido: ${jid}`);
 
-        if (mediaType === 'image') {
-            messagePayload.image = buffer;
-            if (mimetype && mimetype !== 'application/octet-stream') messagePayload.mimetype = mimetype;
-            if (caption) messagePayload.caption = caption;
-        } else if (mediaType === 'video') {
-            messagePayload.video = buffer;
-            if (mimetype && mimetype !== 'application/octet-stream') messagePayload.mimetype = mimetype;
-            if (caption) messagePayload.caption = caption;
-        } else if (mediaType === 'audio') {
-            messagePayload.audio = buffer;
-            if (mimetype && mimetype !== 'application/octet-stream') messagePayload.mimetype = mimetype;
-            if (ptt === true || ptt === 'true' || ptt === '1' || ptt === 1) messagePayload.ptt = true;
-        } else {
-            messagePayload.document = buffer;
-            if (mimetype) messagePayload.mimetype = mimetype;
-            if (fileName) messagePayload.fileName = fileName;
-            if (caption) messagePayload.caption = caption;
-        }
+        // Mídia do upload/base64/textual (precedência histórica do handler).
+        const mediaInput = messaging.extractMediaInput({ file, base64, body: req.body });
 
         // Mesmo cuidado do messages/text: quoted exige o conteúdo (.message) da original.
-        let options = {};
-        if (quotedId) {
-            const quotedMsg = whatsapp.findMessageById(req.params.sessionId, quotedId);
-            if (quotedMsg && quotedMsg.message) {
-                options = { quoted: quotedMsg };
-            } else {
-                console.warn(`[${req.params.sessionId}] quotedId ${quotedId} não encontrado no store; enviando mídia sem citação.`);
-            }
-        }
-        const result = await sock.sendMessage(jid, messagePayload, options);
+        const options = messaging.resolveQuoted(
+            (id) => whatsapp.findMessageById(ctx.sessionId, id),
+            quotedId,
+            (id) => console.warn(`[${ctx.sessionId}] quotedId ${id} não encontrado no store; enviando mídia sem citação.`)
+        );
+
+        const result = await messaging.sendMedia(sock, jid, mediaInput, {
+            type: type || messaging.DEFAULT_MEDIA_TYPE,
+            caption,
+            ptt,
+            options,
+            mediaOptions: { includeMediaMimetype: true }
+        });
 
         res.json({ success: true, result });
     } catch (error) {
@@ -171,6 +137,7 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
     }
 });
 
+// ==========================================
 // PRESENÇA
 // ==========================================
 
@@ -204,8 +171,8 @@ restRouter.post('/:sessionId/messages/location', validateSessionParam, requireCo
         const longitude = v.requireNumberInRange('lng', lng, { min: -180, max: 180, integer: false, message: '"lng" deve ser numérico entre -180 e 180.' });
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
-        
+        const { sessionId, socket: sock } = createContext(whatsapp, req.params.sessionId);
+
         // Valida e corrige o JID via WhatsApp (essencial para números do Brasil com/sem 9)
         let jid;
         try {
@@ -213,11 +180,9 @@ restRouter.post('/:sessionId/messages/location', validateSessionParam, requireCo
         } catch (e) {
             return res.status(422).json({ success: false, error: e.message });
         }
-        
-        console.log(`[${req.params.sessionId}] Enviando localização para JID resolvido: ${jid}`);
-        const result = await sock.sendMessage(jid, { 
-            location: { degreesLatitude: latitude, degreesLongitude: longitude, name: name || '', address: address || '' } 
-        });
+
+        console.log(`[${sessionId}] Enviando localização para JID resolvido: ${jid}`);
+        const result = await messaging.sendLocation(sock, jid, { latitude, longitude, name, address });
         res.json({ success: true, resolvedJid: jid, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao enviar localização.', detail: error.message });
@@ -238,20 +203,14 @@ restRouter.post('/:sessionId/messages/poll', validateSessionParam, requireConnec
         }
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
+        const sock = createContext(whatsapp, req.params.sessionId).socket;
         let jid;
         try {
             jid = await resolveJid(sock, target);
         } catch (e) {
             return res.status(422).json({ success: false, error: e.message });
         }
-        const result = await sock.sendMessage(jid, {
-            poll: {
-                name: pollName,
-                values: options,
-                selectableCount: Number(selectableCount) || 1
-            }
-        });
+        const result = await messaging.sendPoll(sock, jid, { name: pollName, values: options, selectableCount });
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao enviar enquete.', detail: error.message });
@@ -272,20 +231,14 @@ restRouter.post('/:sessionId/messages/contact', validateSessionParam, requireCon
         }
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
+        const sock = createContext(whatsapp, req.params.sessionId).socket;
         let jid;
         try {
             jid = await resolveJid(sock, target);
         } catch (e) {
             return res.status(422).json({ success: false, error: e.message });
         }
-        const vcard = `BEGIN:VCARD\nVERSION:3.0\nFN:${safeName}\nTEL;type=CELL;type=VOICE;waid=${cleanContact}:+${cleanContact}\nEND:VCARD`;
-        const result = await sock.sendMessage(jid, {
-            contacts: {
-                displayName: safeName,
-                contacts: [{ vcard }]
-            }
-        });
+        const result = await messaging.sendContact(sock, jid, { name: safeName, phone: cleanContact });
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao enviar contato.', detail: error.message });
@@ -301,10 +254,10 @@ restRouter.post('/:sessionId/messages/react', validateSessionParam, requireConne
         const safeMessageId = v.requireString('messageId', messageId, 'Faltando "number" ou "messageId".');
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
-        
-        const result = await sock.sendMessage(jid, { 
-            react: { text: emoji, key: { id: safeMessageId, remoteJid: jid } } 
+        const sock = createContext(whatsapp, req.params.sessionId).socket;
+        const result = await messaging.sendReaction(sock, jid, {
+            emoji,
+            key: { id: safeMessageId, remoteJid: jid }
         });
         res.json({ success: true, result });
     } catch (error) {
@@ -321,9 +274,8 @@ restRouter.post('/:sessionId/messages/read', validateSessionParam, requireConnec
         const safeMessageId = v.requireString('messageId', messageId, 'Faltando "number" ou "messageId".');
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(req.params.sessionId);
-        
-        await sock.readMessages([{ remoteJid: jid, id: safeMessageId, participant: jid }]);
+        const sock = createContext(whatsapp, req.params.sessionId).socket;
+        await messaging.markAsRead(sock, [{ remoteJid: jid, id: safeMessageId, participant: jid }]);
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao marcar como lida.' });

@@ -7,6 +7,10 @@ const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = requi
 const { handleFindContacts } = require('./findContactsHelper');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
 const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
+const { createContext } = require('../services/context');
+const contactIdentity = require('../services/contacts');
+const presenceService = require('../services/presence');
+const messaging = require('../services/messaging');
 
 // ==========================================
 // CHAT E PRESENÇA (Evolution Compat)
@@ -37,62 +41,18 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
                     whatsapp.globalDirectory.recordLidMapping(check.lid, jid);
                 }
 
-                let name = null;
-
-                // 1. Tenta pegar da store de contatos
-                const contact = store?.contacts?.[jid] || store?.contacts?.[clean];
-                if (contact && (contact.name || contact.notify || contact.verifiedName)) {
-                    name = contact.name || contact.notify || contact.verifiedName;
-                }
-
-                // 2. Tenta pegar da store de chats
-                if (!name && store?.chats?.[jid]) {
-                    name = store.chats[jid].name || store.chats[jid].pushName;
-                }
-
-                // 3. Tenta pegar do último pushName de mensagens recebidas (!fromMe)
-                if (!name && store?.messages?.[jid]) {
-                    const msgs = store.messages[jid];
-                    for (let i = msgs.length - 1; i >= 0; i--) {
-                        if (!msgs[i].key?.fromMe && msgs[i].pushName) {
-                            name = msgs[i].pushName;
-                            break;
-                        }
-                    }
-                }
-
-                // 4. Busca pushName
-                let pushName = contact?.notify || null;
-                if (!pushName && store?.messages?.[jid]) {
-                    const msgs = store.messages[jid];
-                    for (let i = msgs.length - 1; i >= 0; i--) {
-                        if (!msgs[i].key?.fromMe && msgs[i].pushName) {
-                            pushName = msgs[i].pushName;
-                            break;
-                        }
-                    }
-                }
-                if (!pushName && store?.chats?.[jid]) {
-                    pushName = store.chats[jid].pushName || null;
-                }
-                // P1-3: `findGlobalPushName` usa resumo por sessão (não varre o
-                // histórico inteiro por número); identidade via memória + diretório.
-                if (!pushName) {
-                    pushName = whatsapp.findGlobalPushName(jid) || null;
-                }
-
-                const dir = whatsapp.globalDirectory.resolveIdentity(jid)
-                    || whatsapp.globalDirectory.resolveIdentity(clean);
+                // P2-3: cascata de nome/pushName concentrada em services/contacts.
+                const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, clean);
 
                 results.push({
                     jid: jid,
                     exists: true,
                     number: clean,
-                    name: name || dir?.name || pushName || null,
-                    pushName: pushName || dir?.pushName || name || null,
-                    pushname: pushName || dir?.pushName || name || null,
-                    crmName: dir?.crmName || null,
-                    lid: check.lid || contact?.lid || dir?.lid || null
+                    name: identity.name,
+                    pushName: identity.pushName,
+                    pushname: identity.pushName,
+                    crmName: identity.identity?.crmName || null,
+                    lid: identity.lid
                 });
             } else {
                 results.push({
@@ -131,16 +91,12 @@ router.post('/chat/sendPresence/:instance', validateInstanceParam, requireConnec
         }
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, instance).socket;
         const jid = await resolveJid(sock, target);
 
-        await sock.sendPresenceUpdate(presence || 'composing', jid);
+        await presenceService.sendPresence(sock, jid, presence || 'composing');
         if (delayMs > 0) {
-            setTimeout(async () => {
-                try {
-                    await sock.sendPresenceUpdate('paused', jid);
-                } catch (_) { }
-            }, delayMs);
+            presenceService.schedulePause(sock, jid, delayMs);
         }
         res.json({ status: 'SUCCESS' });
     } catch (e) {
@@ -151,9 +107,8 @@ router.post('/chat/sendPresence/:instance', validateInstanceParam, requireConnec
 // POST /chat/markMessageAsRead/:instance
 router.post('/chat/markMessageAsRead/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { readMessages } = req.body;
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
 
         if (Array.isArray(readMessages)) {
             const keys = readMessages.map(m => ({
@@ -161,7 +116,7 @@ router.post('/chat/markMessageAsRead/:instance', validateInstanceParam, requireC
                 id: m.id,
                 participant: m.participant || m.remoteJid
             }));
-            await sock.readMessages(keys);
+            await messaging.markAsRead(sock, keys);
         }
         res.json({ status: 'SUCCESS' });
     } catch (e) {
@@ -172,9 +127,8 @@ router.post('/chat/markMessageAsRead/:instance', validateInstanceParam, requireC
 // POST /chat/markChatUnread/:instance
 router.post('/chat/markChatUnread/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { chat } = req.body;
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = formatJid(chat);
 
         await sock.chatModify({ markRead: false }, jid);

@@ -7,6 +7,8 @@ const { ValidationCollector, toSafeString } = require('../http/validation');
 const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, resolveQuotedOption, validateInstanceParam } = require('./shared');
 const { bulkLimiter } = require('../http/rateLimit');
+const { createContext } = require('../services/context');
+const messaging = require('../services/messaging');
 
 /**
  * P2-1: normaliza o atraso (ms) de envio. Aceita `number`/string numérica,
@@ -27,6 +29,14 @@ function readSendDelay(v, raw) {
     return parsed || 0;
 }
 
+/** Lê URL/base64 de mídia; URLs passam pelo anti-SSRF (modo estrito). */
+async function readMediaBuffer(source) {
+    if (source.startsWith('http://') || source.startsWith('https://')) {
+        return (await downloadSafeBuffer(String(source))).buffer;
+    }
+    return Buffer.from(messaging.stripBase64Prefix(source), 'base64');
+}
+
 // ==========================================
 // ENVIO DE MENSAGENS (Evolution Compat)
 // ==========================================
@@ -34,7 +44,6 @@ function readSendDelay(v, raw) {
 // POST /message/sendText/:instance
 router.post('/message/sendText/:instance', validateInstanceParam, requireConnection, bulkLimiter, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, text, textMessage, message, options: msgOpts, delay, typingDelay } = req.body || {};
         // P2-1: destinatário/texto/atraso validados antes de tocar no socket.
         const v = new ValidationCollector('Parâmetros "number" e "text" são obrigatórios.');
@@ -46,18 +55,14 @@ router.post('/message/sendText/:instance', validateInstanceParam, requireConnect
         const delayMs = readSendDelay(v, delay ?? typingDelay ?? msgOpts?.delay ?? 0);
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
-        if (delayMs > 0) {
-            const safeDelay = Math.min(delayMs, delayLimits('typing').max);
-            await sock.sendPresenceUpdate('composing', jid).catch(() => { });
-            await new Promise(resolve => setTimeout(resolve, safeDelay));
-            await sock.sendPresenceUpdate('paused', jid).catch(() => { });
-        }
-
-        const options = resolveQuotedOption(instance, jid, req.body);
-        const result = await sock.sendMessage(jid, { text: String(finalText) }, options);
+        const options = resolveQuotedOption(req.params.instance, jid, req.body);
+        const result = await messaging.sendText(sock, jid, String(finalText), {
+            options,
+            typing: Math.min(delayMs, delayLimits('typing').max)
+        });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -67,7 +72,6 @@ router.post('/message/sendText/:instance', validateInstanceParam, requireConnect
 // POST /message/sendMedia/:instance
 router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnection, bulkLimiter, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, mediatype, mimetype, caption, media, fileName, delay, options: msgOpts } = req.body || {};
         // P2-1: destinatário/mídia validados (sem `.startsWith` em null/objeto).
         const v = new ValidationCollector('Parâmetros "number" e "media" são obrigatórios.');
@@ -76,44 +80,19 @@ router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnec
         const delayMs = readSendDelay(v, delay ?? msgOpts?.delay ?? 0);
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
-        let buffer;
-        if (mediaSource.startsWith('http://') || mediaSource.startsWith('https://')) {
-            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
-            buffer = (await downloadSafeBuffer(String(mediaSource))).buffer;
-        } else {
-            const base64Data = mediaSource.includes(';base64,') ? mediaSource.split(';base64,')[1] : mediaSource;
-            buffer = Buffer.from(base64Data, 'base64');
-        }
-
-        if (delayMs > 0) {
-            const safeDelay = Math.min(delayMs, delayLimits('typing').max);
-            await sock.sendPresenceUpdate('composing', jid).catch(() => { });
-            await new Promise(resolve => setTimeout(resolve, safeDelay));
-            await sock.sendPresenceUpdate('paused', jid).catch(() => { });
-        }
-
-        const messagePayload = {};
-        if (mediatype === 'image') {
-            messagePayload.image = buffer;
-            if (caption) messagePayload.caption = caption;
-        } else if (mediatype === 'video') {
-            messagePayload.video = buffer;
-            if (caption) messagePayload.caption = caption;
-        } else if (mediatype === 'audio') {
-            messagePayload.audio = buffer;
-            messagePayload.mimetype = mimetype || 'audio/ogg';
-        } else {
-            messagePayload.document = buffer;
-            if (caption) messagePayload.caption = caption;
-            if (fileName) messagePayload.fileName = fileName;
-            if (mimetype) messagePayload.mimetype = mimetype;
-        }
-
-        const options = resolveQuotedOption(instance, jid, req.body);
-        const result = await sock.sendMessage(jid, messagePayload, options);
+        const buffer = await readMediaBuffer(mediaSource);
+        // Evolution: image/video NÃO enviam mimetype (diferença histórica da nativa).
+        const options = resolveQuotedOption(req.params.instance, jid, req.body);
+        const result = await messaging.sendMedia(sock, jid, { buffer, mimetype, fileName }, {
+            type: mediatype,
+            caption,
+            options,
+            typing: Math.min(delayMs, delayLimits('typing').max),
+            mediaOptions: { includeMediaMimetype: false, audioMimetype: mimetype || 'audio/ogg' }
+        });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -123,7 +102,6 @@ router.post('/message/sendMedia/:instance', validateInstanceParam, requireConnec
 // POST /message/sendWhatsAppAudio/:instance
 router.post('/message/sendWhatsAppAudio/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, audio, delay, options: msgOpts } = req.body || {};
         // P2-1: destinatário/áudio validados (sem `.startsWith` em null/objeto).
         const v = new ValidationCollector('Parâmetros "number" e "audio" são obrigatórios.');
@@ -132,31 +110,15 @@ router.post('/message/sendWhatsAppAudio/:instance', validateInstanceParam, requi
         const delayMs = readSendDelay(v, delay ?? msgOpts?.delay ?? 0);
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
-        let buffer;
-        if (audioSource.startsWith('http://') || audioSource.startsWith('https://')) {
-            // Anti-SSRF: valida DNS/IP, timeout e tamanho máximo (modo estrito).
-            buffer = (await downloadSafeBuffer(String(audioSource))).buffer;
-        } else {
-            const base64Data = audioSource.includes(';base64,') ? audioSource.split(';base64,')[1] : audioSource;
-            buffer = Buffer.from(base64Data, 'base64');
-        }
-
-        if (delayMs > 0) {
-            const safeDelay = Math.min(delayMs, delayLimits('typing').max);
-            await sock.sendPresenceUpdate('recording', jid).catch(() => { });
-            await new Promise(resolve => setTimeout(resolve, safeDelay));
-            await sock.sendPresenceUpdate('paused', jid).catch(() => { });
-        }
-
-        const options = resolveQuotedOption(instance, jid, req.body);
-        const result = await sock.sendMessage(jid, {
-            audio: buffer,
-            mimetype: 'audio/mp4',
-            ptt: true
-        }, options);
+        const buffer = await readMediaBuffer(audioSource);
+        const options = resolveQuotedOption(req.params.instance, jid, req.body);
+        const result = await messaging.sendWhatsAppAudio(sock, jid, buffer, {
+            options,
+            typing: Math.min(delayMs, delayLimits('typing').max)
+        });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -166,7 +128,6 @@ router.post('/message/sendWhatsAppAudio/:instance', validateInstanceParam, requi
 // POST /message/sendLocation/:instance
 router.post('/message/sendLocation/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, latitude, longitude, name, address } = req.body || {};
         // P2-1: destinatário e coordenadas validados (sem `Number(null)` → 0).
         const v = new ValidationCollector('Parâmetros "number", "latitude" e "longitude" são obrigatórios.');
@@ -175,16 +136,14 @@ router.post('/message/sendLocation/:instance', validateInstanceParam, requireCon
         const lng = v.requireNumberInRange('longitude', longitude, { min: -180, max: 180, integer: false, message: '"longitude" deve ser numérico entre -180 e 180.' });
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
-        const result = await sock.sendMessage(jid, {
-            location: {
-                degreesLatitude: lat,
-                degreesLongitude: lng,
-                name: name || '',
-                address: address || ''
-            }
+        const result = await messaging.sendLocation(sock, jid, {
+            latitude: lat,
+            longitude: lng,
+            name,
+            address
         });
         res.json(result);
     } catch (e) {
@@ -195,7 +154,6 @@ router.post('/message/sendLocation/:instance', validateInstanceParam, requireCon
 // POST /message/sendContact/:instance
 router.post('/message/sendContact/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, contact } = req.body || {};
         // P2-1: `contact.phoneNumber/wuid` normalizados antes de `.replace`.
         const v = new ValidationCollector('Parâmetros "number" e "contact" são obrigatórios.');
@@ -206,21 +164,12 @@ router.post('/message/sendContact/:instance', validateInstanceParam, requireConn
         if (contactsList.length === 0) {
             v.details.push({ field: 'contact', message: 'Parâmetro "contact" (objeto ou array) é obrigatório.' });
         }
-        const vcards = contactsList.map(c => {
-            const cleanPhone = String(c.phoneNumber ?? c.wuid ?? '').replace(/[^0-9]/g, '');
-            return `BEGIN:VCARD\nVERSION:3.0\nFN:${c.fullName || cleanPhone}\nTEL;type=CELL;type=VOICE;waid=${cleanPhone}:+${cleanPhone}\nEND:VCARD`;
-        });
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
-        const result = await sock.sendMessage(jid, {
-            contacts: {
-                displayName: contactsList[0]?.fullName || 'Contato',
-                contacts: vcards.map(vcard => ({ vcard }))
-            }
-        });
+        const result = await messaging.sendContact(sock, jid, contactsList, { defaultDisplayName: 'Contato' });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -230,26 +179,23 @@ router.post('/message/sendContact/:instance', validateInstanceParam, requireConn
 // POST /message/sendPoll/:instance
 router.post('/message/sendPoll/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, name, values, selectableCount } = req.body || {};
         // P2-1: destinatário e opções (array misto) normalizados com segurança.
         const v = new ValidationCollector('Parâmetro "number" é obrigatório e válido.');
         const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.');
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
         const jid = await resolveJid(sock, target);
 
         const pollOptions = Array.isArray(values)
             ? values.map((item) => toSafeString(item)).filter((item) => item !== null)
             : [];
 
-        const result = await sock.sendMessage(jid, {
-            poll: {
-                name: name || 'Enquete',
-                values: pollOptions,
-                selectableCount: Number(selectableCount) || 1
-            }
+        const result = await messaging.sendPoll(sock, jid, {
+            name: name || 'Enquete',
+            values: pollOptions,
+            selectableCount
         });
         res.json(result);
     } catch (e) {
@@ -260,7 +206,6 @@ router.post('/message/sendPoll/:instance', validateInstanceParam, requireConnect
 // POST /message/reaction/:instance
 router.post('/message/reaction/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
-        const { instance } = req.params;
         const { reaction, key } = req.body || {};
         // P2-1: JID obtido de `key.remoteJid` ou `number` normalizado (sem null).
         const v = new ValidationCollector('Informe "key" ou "number".');
@@ -270,14 +215,9 @@ router.post('/message/reaction/:instance', validateInstanceParam, requireConnect
             v.details.push({ field: 'number', message: 'Informe "key" ou "number".' });
             return v.respond(res);
         }
-        const sock = whatsapp.getSocket(instance);
+        const sock = createContext(whatsapp, req.params.instance).socket;
 
-        const result = await sock.sendMessage(jid, {
-            react: {
-                text: reaction,
-                key: key
-            }
-        });
+        const result = await messaging.sendReaction(sock, jid, { emoji: reaction, key });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -287,20 +227,19 @@ router.post('/message/reaction/:instance', validateInstanceParam, requireConnect
 // POST /message/forwardMessage/:instance & /message/forwardMessages/:instance
 const handleForward = async (req, res) => {
     try {
-        const { instance } = req.params;
         const { number, message, messages } = req.body || {};
         // P2-1: destinatário validado antes de tocar no socket/store.
         const v = new ValidationCollector('Parâmetro "number" é obrigatório e válido.');
         const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.');
         if (v.hasErrors) return v.respond(res);
 
-        const sock = whatsapp.getSocket(instance);
+        const instance = req.params.instance;
+        const { socket: sock, store } = createContext(whatsapp, instance);
         const jid = await resolveJid(sock, target);
 
         const msgObj = message || (Array.isArray(messages) ? messages[0] : null);
         const messageId = msgObj?.key?.id;
 
-        const store = whatsapp.getStore(instance);
         let targetMsg = null;
         if (store) {
             for (const chatJid in store.messages) {
@@ -331,4 +270,3 @@ module.exports = {
     router,
     buttonsRouter
 };
-

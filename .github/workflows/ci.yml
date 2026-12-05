@@ -1,0 +1,50 @@
+name: CI
+
+# P2-3: pipeline básico sem segredos nem dados de produção.
+# Todos os testes usam SQLite em memória e diretórios temporários (os.tmpdir()).
+
+on:
+  push:
+    branches: ['main', 'feat/**', 'fix/**', 'refactor/**']
+  pull_request:
+    branches: ['main']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: node-20
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+      LOG_LEVEL: silent
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check (src + tests)
+        run: npm run check
+
+      - name: Circular dependency check
+        run: npm run check:cycles
+
+      - name: Contract snapshot (73 rotas nativas + 41 Evolution + exports)
+        run: npm run test:contract
+
+      - name: Unit + integration tests
+        run: npm test
