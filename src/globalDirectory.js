@@ -182,12 +182,13 @@ function isInvalidName(name) {
 }
 
 function cleanValidName(name) {
+    if (typeof name !== 'string') return null;
     if (isInvalidName(name)) return null;
     return name.trim();
 }
 
 function findExistingIdentityRow(phone) {
-    if (!phone) return null;
+    if (!phone || typeof phone !== 'string') return null;
     const exact = stmts.getIdentityByPhone.get(phone);
     if (exact) return exact;
     if (phone.startsWith('55') && (phone.length === 12 || phone.length === 13)) {

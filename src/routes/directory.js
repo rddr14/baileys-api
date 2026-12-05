@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
+const { sendInvalid } = require('../http/validation');
+const { directorySyncMaxItems } = require('../http/validationLimits');
 
 // ==========================================
 // 1. GERENCIAMENTO DE SESSÕES E DIRETÓRIO GLOBAL
@@ -8,7 +10,20 @@ const whatsapp = require('../whatsapp');
 
 router.post('/directory/sync-crm', (req, res) => {
     try {
-        const records = Array.isArray(req.body?.records) ? req.body.records : [];
+        const maxItems = directorySyncMaxItems();
+        const body = req.body || {};
+        const records = Array.isArray(body.records) ? body.records : [];
+
+        // P2-1: teto de lote configurável (DIRECTORY_SYNC_MAX_ITEMS, default 5000).
+        if (records.length > maxItems) {
+            return sendInvalid(
+                res,
+                `Lote excede o limite de ${maxItems} itens por requisição.`,
+                [{ field: 'records', message: `no máximo ${maxItems} itens por requisição.` }],
+                'BATCH_TOO_LARGE'
+            );
+        }
+
         const synced = whatsapp.globalDirectory.bulkSyncCrm(records);
         res.json({
             success: true,

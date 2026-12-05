@@ -36,36 +36,43 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/store.js` | 340 | Store da sessão (`createStore`, `pushMessageWithLimit`), bindings de `ev.on(...)`, debounce/flush e backfill. P1-3: sem `[DEBUG-RECV]` (sem conteúdo/PII), logs via `utils/logger`. |
 | `src/whatsapp/statuses.js` | 174 | Status/stories em memória (`pruneStatuses`, `pruneStatusReceipts` P1-3, `recordStatusMessage`, `recordStatusReceipt`). `pruneStatuses` remove leitores de statuses expirados/orfãos na mesma passada; `statusReceipts` limitado (máx. 500 statuses, 1000 leitores por status). |
 | `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
-| `src/routes.js` | 38 | Agregador fino: importa e monta os sub-routers de `src/routes/*` preservando a ordem histórica exata das rotas. A partir da P1-3 monta `routes/health` (`GET /metrics`) logo após o guard de identificador. |
+| `src/routes.js` | 39 | Agregador fino: importa e monta os sub-routers de `src/routes/*` preservando a ordem histórica exata das rotas. A partir da P1-3 monta `routes/health` (`GET /metrics`) logo após o guard de identificador. P2-1: `presence` passou a vir de `routes/presence.js` na mesma posição. |
 | `src/routes/health.js` | 55 | Observabilidade (P1-3): `createHealthRouter({ isShuttingDown })` (`GET /api/metrics`, sob o gate de API key) e `buildLivenessBody` (corpo do `/health` público com `uptimeSec`/`timestamp`). |
 | `src/http/metrics.js` | 128 | Coletores de métricas (P1-3): `buildMetricsSnapshot` (uptime, pid, versão Node, `memory`, `sessions` por estado, `sse`, `webhooks`, `uploads`), sem varredura de disco pesada e sem secrets. |
 | `src/routes/sse.js` | 138 | SSE de atendimento: `/atendimento-events/stream`, `/atendimento-events/emit` (`atendimentoSseClients`, `broadcastAtendimentoSse`) e `POST /sse-token` (auth explícita via `apiKeyAuth`). O stream aceita header de API key OU `?sseToken=` (token efêmero de uso único); a API key permanente nunca é aceita na query. Conexões ativas registradas em `http/sseClients` (encerradas no shutdown). |
 | `src/http/cors.js` | 111 | CORS da P0-3: `CORS_ORIGINS` (CSV, origens exatas), sem `Origin` sempre aceito, produção sem allowlist bloqueia cross-origin (same-origin liberado) e aviso de boot. |
 | `src/http/sseTokens.js` | 116 | Tokens SSE efêmeros (P0-3/P1-3): `crypto.randomBytes(32)`, uso único, TTL 60s e limpeza lazy de expirados; `issueSseTokenForSession` (prefixo `<sessionId>.`) e `clearSseTokensMatching` (limpeza por sessão em reset/delete). |
-| `src/routes/directory.js` | 43 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. |
+| `src/routes/directory.js` | 58 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. P2-1: `sync-crm` limita o lote a `directorySyncMaxItems()` (`DIRECTORY_SYNC_MAX_ITEMS`, default 5000); acima do teto → 400 `BATCH_TOO_LARGE`. |
 | `src/routes/sessions.js` | 140 | Sessões (`/sessions`, `start`, `status`, `qr`, `logout`, `session`, `webhook`, `online-status`) e segmento `buttonSettingsRouter` (`button-settings`). |
-| `src/routes/chats.js` | 339 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*`. P1-3: `/contacts` resolve identidades/pushName em lote (`contactsBatch`). |
-| `src/routes/messages.js` | 334 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (`presence`) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). |
-| `src/routes/messagesButtons.js` | 176 | Segmento de botões interativos (`messages/buttons`, `messages/copy`) com `handleSendButtons` e camada anti-bloqueio. |
-| `src/routes/groups.js` | 126 | Rotas de grupos (`groups*`). |
-| `src/routes/labels.js` | 154 | Rotas de etiquetas (`labels*`). |
+| `src/routes/chats.js` | 338 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*` (exceto `contacts/save-device`, extraído na P2-1). P1-3: `/contacts` resolve identidades/pushName em lote (`contactsBatch`). P2-1: `number`/`jid`/`phone`/`name`/`chat` normalizados (`docs` P2-1). |
+| `src/routes/chatsSaveDevice.js` | 28 | `POST /:sessionId/contacts/save-device` (extraído de `routes/chats.js` na P2-1 para manter ≤350 linhas). `phone`/`name` normalizados (`toSafeString`), objeto/array/null → 400. |
+| `src/routes/messages.js` | 347 | Segmentos `textMediaRouter` (`messages/text`, `messages/media`), `presenceRouter` (reatribuído para `routes/presence.js` na P2-1) e `restRouter` (`location`, `poll`, `contact`, `react`, `read`, `download-media`). P2-1: `number`/`message`/`lat`/`lng`/`values`/`typingDelay` validados; `coerceTextItems` para enquetes. |
+| `src/routes/presence.js` | 86 | `presence` nativa (extraída de `messages.js` na P2-1). P2-1: `number` validado e `duration` limitado por `delayLimits('presence')` (`PRESENCE_DURATION_*_MS`). |
+| `src/routes/messagesButtons.js` | 189 | Segmento de botões interativos (`messages/buttons`, `messages/copy`) com `handleSendButtons` e camada anti-bloqueio. P2-1: `number` validado, `body` obrigatório em `messages/buttons`. |
+| `src/routes/groups.js` | 157 | Rotas de grupos (`groups*`). P2-1: `participants` normalizado e limitado por `groupParticipantsMaxItems()` (`GROUP_PARTICIPANTS_MAX_ITEMS`); lote acima do teto → 400 `BATCH_TOO_LARGE`. |
+| `src/routes/labels.js` | 184 | Rotas de etiquetas (`labels*`). P2-1: `number`/`labelId`/`messageId` normalizados (sem `.includes` em null/objeto). |
 | `src/routes/catalog.js` | 105 | Catálogo/coleções/produtos (`catalog`, `collections`, `product-*`). |
-| `src/routes/statuses.js` | 319 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). |
+| `src/routes/statuses.js` | 323 | Status/stories (`status/*`) e recado/status de perfil (`profile/status*`). P2-1: `status/react` exige `messageId`/`participant` como texto/JID. |
 | `src/evolutionRoutes.js` | 22 | Agregador fino: importa e monta os sub-routers de `src/evolution/*` preservando a ordem histórica das rotas. |
-| `src/evolution/shared.js` | 27 | Helpers compartilhados da camada Evolution: `requireConnection` parametrizado para `instance`, `resolveJid` com fallback e `resolveQuotedOption`. |
+| `src/evolution/shared.js` | 57 | Helpers compartilhados da camada Evolution: `requireConnection` parametrizado para `instance`, `resolveJid` com fallback (P2-1: tolera não-string sem TypeError) e `resolveQuotedOption`; reexporta `sendInvalid`/`delayLimits`. |
 | `src/evolution/instances.js` | 163 | Instância e sessões (`/instance/*`): `fetchInstances`, `create`, `connect`, `connectionState`, `logout`, `delete`, `update`. |
 | `src/evolution/webhooks.js` | 68 | Configuração de webhooks (`/webhook/*`): `find` e `set`. |
-| `src/evolution/messages.js` | 327 | Envio de mensagens (`/message/*`): `sendText`, `sendMedia`, `sendWhatsAppAudio`, `sendLocation`, `sendContact`, `sendPoll`, `reaction`, `forwardMessage`/`forwardMessages` e segmento `buttonsRouter` (`sendButtons`). |
-| `src/evolution/chats.js` | 337 | Chat e presença (`/chat/*`): `whatsappNumbers`, `sendPresence`, `markMessageAsRead`, `markChatUnread`, `findChats`, `findContacts`, `updateContact`, `syncContacts`, `fetchHistoryOnDemand`, `saveContactOnDevice`, `findMessages`, `getBase64FromMediaMessage`, `fetchProfilePictureUrl`. P1-3: `findChats` resolve pushName em lote. |
+| `src/evolution/messages.js` | 333 | Envio de mensagens (`/message/*`): `sendText`, `sendMedia`, `sendWhatsAppAudio`, `sendLocation`, `sendContact`, `sendPoll`, `reaction`, `forwardMessage`/`forwardMessages` e segmento `buttonsRouter` (delega `sendButtons` a `evolution/sendButtons.js`). P2-1: destinatário/mídia/delay (`TYPING_DELAY_*_MS`) validados. |
+| `src/evolution/sendButtons.js` | 94 | Handler `POST /message/sendButtons/:instance` (extraído de `evolution/messages.js` na P2-1). Fluxo `text_only`/`dual`/`smart_fallback` idêntico; `number` validado. |
+| `src/evolution/chats.js` | 346 | Chat e presença (`/chat/*`): `whatsappNumbers`, `sendPresence`, `markMessageAsRead`, `markChatUnread`, `findChats`, `findContacts`, `updateContact`, `syncContacts`, `fetchHistoryOnDemand`, `saveContactOnDevice`, `getBase64FromMediaMessage`, `fetchProfilePictureUrl` (`findMessages` extraído na P2-1). P1-3: `findChats` resolve pushName em lote. P2-1: `numbers`/`delay`/`jid` normalizados. |
+| `src/evolution/findMessages.js` | 34 | `POST /chat/findMessages/:instance` (extraído de `evolution/chats.js` na P2-1 para manter ≤350 linhas). Contrato idêntico. |
 | `src/evolution/findContactsHelper.js` | 209 | Sub-helper interno de busca de contatos para `chats.js`. P1-3: identidades/pushName em lote (`contactsBatch`). |
-| `src/evolution/groups.js` | 111 | Grupos (`/group/*`): `fetchAllGroups`, `participants`, `updateParticipant`. |
-| `src/evolution/labels.js` | 53 | Etiquetas (`/label/*`): `findLabels`, `handleLabel`. |
+| `src/evolution/groups.js` | 126 | Grupos (`/group/*`): `fetchAllGroups`, `participants`, `updateParticipant`. P2-1: `participants` normalizado e limitado (`GROUP_PARTICIPANTS_MAX_ITEMS`). |
+| `src/evolution/labels.js` | 63 | Etiquetas (`/label/*`): `findLabels`, `handleLabel`. P2-1: `number`/`labelId` validados. |
 | `src/evolution/statuses.js` | 105 | Status/stories e perfil (`/message/sendStatus`, `/chat/updateProfileStatus`, `/chat/fetchProfileStatus`). |
 | `src/http/middlewares.js` | 61 | Middlewares HTTP compartilhados: factory `createRequireConnection({ paramName, entityLabel }, { getSocket, getStatus })`, `createValidateSessionParam({ paramName, entityLabel })` (valida `:sessionId`/`:instance` no handler, 400 sem stacktrace) e reexport da instância `upload` do multer (definida em `src/http/uploads.js`). |
 | `src/http/uploads.js` | 77 | Upload (P0-2): instância `multer` com `dest = UPLOADS_DIR` e `limits { fileSize: UPLOAD_MAX_BYTES, files: 1 }`, `uploadSingle(field)` (cleanup de segurança em `res.on('finish'/'close')`), `cleanupRequestUploads(req)` (remove `req.file`/`req.files`), `uploadErrorHandler` (`LIMIT_FILE_SIZE` → HTTP 413 JSON) e `getUploadMaxBytes`. Depende apenas de `src/utils/uploadCleanup.js`. |
 | `src/utils/ssrf.js` | 335 | Anti-SSRF (P0-2): `classifyIp` (IPv4, IPv6, IPv4-mapped/compat), `assertSafeExternalUrl`/`downloadSafeBuffer` (modo mídia estrito, redirects manuais até 3 revalidados, timeout `MEDIA_DOWNLOAD_TIMEOUT_MS`, tamanho `MEDIA_DOWNLOAD_MAX_BYTES`) e `assertSafeWebhookUrl` (metadata sempre bloqueada; loopback/privados só via `WEBHOOK_ALLOWED_HOSTS`). Sem dependências internas (axios tardio). |
 | `src/utils/uploadCleanup.js` | 102 | Cleanup/GC de uploads (P0-2): `getUploadsDir` (`UPLOADS_DIR`, padrão `uploads/`), `getOrphanTtlMs` (`UPLOAD_ORPHAN_TTL_MS`, padrão 1h), `safeUnlink` (ignora `ENOENT`), `cleanupOrphanUploads({ dir, ttlMs, now })` e `startUploadsGc` (`setInterval(...).unref()`). Sem dependências internas. |
-| `src/http/jid.js` | 75 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. |
+| `src/http/jid.js` | 80 | Helpers de JID: `formatJid`, `resolveJid(sock, number, { strict })`, `matchPhone`. P2-1: não lança TypeError em `null`/objeto/array; `strict` lança erro claro quando não há dígitos. |
+| `src/http/validation.js` | 180 | Camada de validação (P2-1, sem deps externas): `ValidationCollector` (`requireTarget`, `requireString`, `optionalString`, `requireTargetList`, `requireNumberInRange`, `normalizeOptionalNumber`, `respond`), `sendInvalid`/`validationErrorPayload` (envelope `{ status:'ERROR', error, code, details }`, campos de conteúdo mascarados como `input`) e `detail`. Reexporta normalizadores de `validationValues.js`. |
+| `src/http/validationValues.js` | 116 | Normalizadores puros (P2-1): `digitsOnly`, `toSafeString`, `normalizeTarget`, `normalizeTargetList`, `toPhoneJid`, `toInteger`, `hasJidSuffix`, `isPlainObject`. Nunca produzem `"null"`/`"[object Object]"`. |
+| `src/http/validationLimits.js` | 67 | Limites de borda configuráveis (P2-1): `delayLimits('typing'|'presence')` (`TYPING_DELAY_MIN_MS`/`MAX`, `PRESENCE_DURATION_MIN_MS`/`MAX`, default 0–15000), `directorySyncMaxItems()` (`DIRECTORY_SYNC_MAX_ITEMS`, default 5000) e `groupParticipantsMaxItems()` (`GROUP_PARTICIPANTS_MAX_ITEMS`). Valores inválidos voltam ao default; `min` nunca ultrapassa `max`. |
 | `src/http/messagePreview.js` | 92 | Helpers de mensagem: `extractLastMessagePreview`, `normalizeMessageTimestamp`, `resolveQuotedOption(getStore, ...)`. |
 | `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
 | `src/globalDirectory.js` | 470 | Diretório global de contatos (SQLite). Único arquivo acima do limite de 350 linhas (exceção aprovada do P00; não modularizado). Abre em WAL via `utils/sqlite` e expõe `closeGlobalDirectory()` (`wal_checkpoint(TRUNCATE)` + `close()`). |
@@ -486,6 +493,33 @@ Complementa a seção de observabilidade acima (mesma fase, itens de robustez).
   identidades/pushName (uma consulta, sem `resolveIdentity` por item).
 
 
+## Validação de borda P2-1
+
+- **Camada de validação** (`src/http/validation*.js`, sem dependências externas — não há
+  `zod` no projeto): `ValidationCollector` acumula erros por campo e `respond(res)` devolve
+  HTTP 400 com o envelope unificado `{ status: 'ERROR', error, code, details: [{ field, message }] }`.
+  `status` preserva o contrato Evolution, `error` o contrato nativo; `code` (`VALIDATION_ERROR`,
+  `BATCH_TOO_LARGE`) é aditivo. Ao mascarar campos de conteúdo (`text`, `message`, `audio`, ...)
+  como `input`, o payload nunca reflete o valor enviado (evita PII/reflexão).
+- **Normalização defensiva** (`validationValues.js` + `http/jid.js`): `number`, `phone`,
+  `remoteJid`, `chat`, `jid`, `labelId`, `messageId` e `participants` aceitam string, número
+  ou JID; `null`/`undefined`/objeto/array são rejeitados ou descartados e jamais viram
+  `"null"`, `"[object Object]"` ou disparam `TypeError` em `.replace`/`.includes`/`.startsWith`.
+  Arrays mistos (`participants`, `numbers`, `values`) filtram itens inválidos.
+- **Limites configuráveis** (`validationLimits.js`): `typingDelay`/`delay` (`TYPING_DELAY_*_MS`,
+  default 0–15000 ms), `duration` de presença (`PRESENCE_DURATION_*_MS`, default 0–15000 ms),
+  lote de `/directory/sync-crm` (`DIRECTORY_SYNC_MAX_ITEMS`, default 5000) e `participants`
+  (`GROUP_PARTICIPANTS_MAX_ITEMS`, default 5000). Lote acima do teto → 400 `BATCH_TOO_LARGE`.
+- **Compatibilidade preservada**: contratos de sucesso idênticos (mesmos códigos, campos e
+  formas); mensagens legadas de campos ausentes em `messages/text` (`{ error: 'Faltando "number"
+  ou "message".' }`) e o comportamento de `delay` não numérico em `sendText` (tratado como 0)
+  continuam iguais. O snapshot de contrato permanece 73 rotas nativas / 41 Evolution / 42
+  exports de `whatsapp` — só se moveram handlers (`presence`, `sendButtons`, `findMessages`,
+  `contacts/save-device`) sem alterar ordem de montagem.
+- **Testes** (`tests/p21.validacao-borda.test.js`): entradas inválidas → 400, `number`/
+  `participants` atípicos, clamping/rejeição de delay e limite de lote, com `better-sqlite3`
+  em memória e `UPLOADS_DIR` no `os.tmpdir()` (não tocam em dados de produção).
+
 ## Contrato
 
 - Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.
@@ -502,8 +536,9 @@ Complementa a seção de observabilidade acima (mesma fase, itens de robustez).
   `src/evolutionRoutes` (sem importar `server.js`) e valida respostas reais de rotas
   somente-leitura, os testes de segurança P0-1/P0-2/P0-3 (`tests/security.p0*.test.js`),
   de estabilidade P1-1/P1-2 (`tests/stability.p11.test.js`, `tests/webhooks.p12.test.js`),
-  de observabilidade P1-3 (`tests/observability.p13.test.js`) e de robustez P1-3
-  (`tests/p13.robustez.test.js`).
+  de observabilidade P1-3 (`tests/observability.p13.test.js`), de robustez P1-3
+  (`tests/p13.robustez.test.js`) e de validação de borda P2-1
+  (`tests/p21.validacao-borda.test.js`).
   Os testes interceptam `better-sqlite3` para um banco em memória e redirecionam
   `UPLOADS_DIR`/`webhooks.json`/`session_settings.json` para diretórios temporários,
   portanto nunca tocam em `global_directory.db`, `webhooks.json`, `session_settings.json`,

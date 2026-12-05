@@ -5,6 +5,7 @@ const { createRequireConnection, createValidateSessionParam } = require('../http
 const { resolveJid, matchPhone } = require('../http/jid');
 const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../http/messagePreview');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { ValidationCollector, toSafeString } = require('../http/validation');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -16,10 +17,11 @@ const requireConnection = createRequireConnection(
 router.get('/:sessionId/check-number', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number } = req.query;
-        if (!number) return res.status(400).json({ error: 'Passe o parâmetro ?number=551199...' });
+        if (typeof number !== 'string' || number.trim() === '') return res.status(400).json({ error: 'Passe o parâmetro ?number=551199...' });
         
         const sock = whatsapp.getSocket(req.params.sessionId);
         const cleanNumber = number.replace(/@.*/g, '').replace(/[^0-9]/g, '');
+        if (!cleanNumber) return res.status(400).json({ error: 'Passe o parâmetro ?number=551199...' });
         const [result] = await sock.onWhatsApp(cleanNumber);
         
         if (!result || !result.exists) {
@@ -154,10 +156,8 @@ listRouter.get('/:sessionId/chats', validateSessionParam, requireConnection, (re
 listRouter.post('/:sessionId/chats/mark-unread', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { number, chat } = req.body || {};
-        const target = chat || number;
-        if (!target) {
-            return res.status(400).json({ error: 'Faltando "number" ou "chat".' });
-        }
+        const target = toSafeString(chat) || toSafeString(number);
+        if (!target) return res.status(400).json({ error: 'Faltando "number" ou "chat".' });
         const sock = whatsapp.getSocket(req.params.sessionId);
         let jid;
         try {
@@ -176,10 +176,10 @@ listRouter.post('/:sessionId/chats/mark-unread', validateSessionParam, requireCo
 listRouter.post('/:sessionId/chats/fetch-history', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { jid, count } = req.body || {};
-        if (!jid) {
-            return res.status(400).json({ success: false, error: 'Parâmetro "jid" é obrigatório.' });
-        }
-        const result = await whatsapp.fetchChatHistory(req.params.sessionId, { jid, count });
+        // P2-1: `jid` precisa ser string/JID (não objeto/array).
+        const targetJid = toSafeString(jid);
+        if (!targetJid) return res.status(400).json({ success: false, error: 'Parâmetro "jid" é obrigatório.' });
+        const result = await whatsapp.fetchChatHistory(req.params.sessionId, { jid: targetJid, count });
         res.json(result);
     } catch (error) {
         res.status(500).json({ success: false, error: 'Falha ao solicitar histórico sob demanda.', detail: error.message });
@@ -189,9 +189,9 @@ listRouter.post('/:sessionId/chats/fetch-history', validateSessionParam, require
 listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, (req, res) => {
     try {
         const store = whatsapp.getStore(req.params.sessionId);
-        const search = (req.query.search || req.query.query || '').trim().toLowerCase();
-        const number = (req.query.number || '').replace(/[^0-9]/g, '');
-        const name = (req.query.name || '').trim().toLowerCase();
+        const search = (toSafeString(req.query.search) || toSafeString(req.query.query) || '').trim().toLowerCase();
+        const number = (toSafeString(req.query.number) || '').replace(/[^0-9]/g, '');
+        const name = (toSafeString(req.query.name) || '').trim().toLowerCase();
 
         const lidInfo = new Map();
         for (const c of Object.values(store.contacts || {})) {
@@ -303,11 +303,20 @@ listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, 
 
 listRouter.post('/:sessionId/contacts/update', validateSessionParam, requireConnection, (req, res) => {
     try {
-        const { number, name, pushName } = req.body;
-        if (!number || (!name && !pushName)) {
-            return res.status(400).json({ success: false, error: 'Faltando number e name (ou pushName).' });
+        const { number, name, pushName } = req.body || {};
+        // P2-1: número/nome normalizados; domínio nunca recebe objeto/array.
+        const v = new ValidationCollector('Faltando number e name (ou pushName).');
+        const target = v.requireTarget('number', number, 'Faltando number e name (ou pushName).');
+        const safeName = toSafeString(name);
+        const safePushName = toSafeString(pushName);
+        if (!safeName && !safePushName) {
+            v.details.push({ field: 'name', message: 'Faltando number e name (ou pushName).' });
         }
-        const updated = whatsapp.updateContact(req.params.sessionId, { number, name, pushName });
+        if (v.hasErrors) return v.respond(res);
+        const updated = whatsapp.updateContact(req.params.sessionId, { number: target, name: safeName || undefined, pushName: safePushName || undefined });
+        if (!updated) {
+            return res.status(400).json({ success: false, error: 'Número de contato inválido.' });
+        }
         res.json({ success: true, contact: updated });
     } catch (error) {
         res.status(500).json({ success: false, error: 'Falha ao atualizar contato.', detail: error.message });
@@ -323,17 +332,7 @@ listRouter.post('/:sessionId/contacts/sync', validateSessionParam, requireConnec
     }
 });
 
-listRouter.post('/:sessionId/contacts/save-device', validateSessionParam, requireConnection, async (req, res) => {
-    try {
-        const { phone, name } = req.body || {};
-        if (!phone || !name) {
-            return res.status(400).json({ success: false, error: 'Parâmetros "phone" e "name" são obrigatórios.' });
-        }
-        const result = await whatsapp.saveContactToWhatsApp(req.params.sessionId, { phone, name });
-        res.json(result);
-    } catch (error) {
-        res.status(500).json({ success: false, error: 'Falha ao salvar contato no aparelho.', detail: error.message });
-    }
-});
+// P2-1: `contacts/save-device` extraído para `chatsSaveDevice.js` (limite de 350 linhas).
+listRouter.post('/:sessionId/contacts/save-device', validateSessionParam, requireConnection, require('./chatsSaveDevice'));
 
 module.exports = { router, listRouter };

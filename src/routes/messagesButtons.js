@@ -3,6 +3,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid } = require('../http/jid');
 const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
+const { ValidationCollector, toSafeString } = require('../http/validation');
 const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
@@ -21,15 +22,19 @@ const buttonsRouter = express.Router();
 async function handleSendButtons(req, res) {
     try {
         const sessionId = req.params.sessionId;
-        const { number, title, body, footer, buttons, protectionMode, fallbackTimeoutMs } = req.body;
-        if (!number || !body) {
-            return res.status(400).json({ error: 'Faltando "number" ou "body" (texto principal).' });
+        const { number, title, body, footer, buttons, protectionMode, fallbackTimeoutMs } = req.body || {};
+        // P2-1: destinatário validado (sem TypeError em null/objeto).
+        const v = new ValidationCollector('Faltando "number" ou "body" (texto principal).');
+        const target = v.requireTarget('number', number, 'Faltando "number" ou "body" (texto principal).');
+        if (!toSafeString(body)) {
+            v.details.push({ field: 'body', message: 'Faltando "number" ou "body" (texto principal).' });
         }
+        if (v.hasErrors) return v.respond(res);
 
         const sock = whatsapp.getSocket(sessionId);
         let jid;
         try {
-            jid = await resolveJid(sock, number);
+            jid = await resolveJid(sock, target);
         } catch (e) {
             return res.status(422).json({ success: false, error: e.message });
         }
@@ -160,7 +165,7 @@ buttonsRouter.post('/:sessionId/messages/buttons', validateSessionParam, require
 
 // Rota dedicada e simplificada para Pix Copia e Cola e códigos 2FA
 buttonsRouter.post('/:sessionId/messages/copy', validateSessionParam, requireConnection, async (req, res) => {
-    const { number, title, body, footer, buttonText, code, protectionMode, fallbackTimeoutMs } = req.body;
+    const { number, title, body, footer, buttonText, code, protectionMode, fallbackTimeoutMs } = req.body || {};
     req.body = {
         number,
         title: title || '',

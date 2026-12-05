@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { ValidationCollector, sendInvalid } = require('../http/validation');
+const { groupParticipantsMaxItems } = require('../http/validationLimits');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -90,14 +92,30 @@ router.get('/:sessionId/groups/:groupJid/participants', validateSessionParam, re
 
 router.post('/:sessionId/groups/create', validateSessionParam, requireConnection, async (req, res) => {
     try {
-        const { subject, participants } = req.body;
-        if (!subject || !participants || !Array.isArray(participants)) {
-            return res.status(400).json({ error: 'Faltando subject ou array de participants' });
+        const { subject, participants } = req.body || {};
+        // P2-1: `participants` normalizado (array misto) e limitado por lote.
+        const v = new ValidationCollector('Faltando subject ou array de participants');
+        const safeSubject = v.requireString('subject', subject, 'Faltando subject ou array de participants');
+        const participantList = Array.isArray(participants)
+            ? v.requireTargetList('participants', participants, { message: 'Faltando subject ou array de participants' })
+            : [];
+        if (!Array.isArray(participants)) {
+            v.details.push({ field: 'participants', message: 'Faltando subject ou array de participants' });
         }
-        
-        const formattedParticipants = participants.map(p => p.includes('@s.whatsapp.net') ? p : `${p}@s.whatsapp.net`);
+        const maxItems = groupParticipantsMaxItems();
+        if (participantList.length > maxItems) {
+            return sendInvalid(
+                res,
+                `Lista de participants excede o limite de ${maxItems} itens.`,
+                [{ field: 'participants', message: `no máximo ${maxItems} itens.` }],
+                'BATCH_TOO_LARGE'
+            );
+        }
+        if (v.hasErrors) return v.respond(res);
+
+        const formattedParticipants = participantList.map(p => `${p}@s.whatsapp.net`);
         const sock = whatsapp.getSocket(req.params.sessionId);
-        const result = await sock.groupCreate(subject, formattedParticipants);
+        const result = await sock.groupCreate(safeSubject, formattedParticipants);
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao criar grupo.' });
@@ -108,16 +126,28 @@ router.post('/:sessionId/groups/create', validateSessionParam, requireConnection
 router.post('/:sessionId/groups/:groupJid/participants', validateSessionParam, requireConnection, async (req, res) => {
     try {
         let { groupJid } = req.params;
-        const { participants, action = 'add' } = req.body;
+        const { participants, action = 'add' } = req.body || {};
+        // P2-1: `participants` aceita string/array misto; itens inválidos são
+        // descartados, e um teto de lote evita payloads abusivos.
         if (!groupJid.endsWith('@g.us')) groupJid += '@g.us';
-        if (!participants) return res.status(400).json({ error: 'Faltando participants' });
+        if (participants === undefined || participants === null) return res.status(400).json({ error: 'Faltando participants' });
+
+        const v = new ValidationCollector('Faltando participants');
+        const list = v.requireTargetList('participants', participants);
+        const maxItems = groupParticipantsMaxItems();
+        if (list.length > maxItems) {
+            return sendInvalid(
+                res,
+                `Lista de participants excede o limite de ${maxItems} itens.`,
+                [{ field: 'participants', message: `no máximo ${maxItems} itens.` }],
+                'BATCH_TOO_LARGE'
+            );
+        }
+        if (v.hasErrors) return v.respond(res);
 
         const sock = whatsapp.getSocket(req.params.sessionId);
-        const list = (Array.isArray(participants) ? participants : [participants]).map(p => {
-            const clean = String(p).replace(/[^0-9]/g, '');
-            return `${clean}@s.whatsapp.net`;
-        });
-        const result = await sock.groupParticipantsUpdate(groupJid, list, action);
+        const jids = list.map((clean) => `${clean}@s.whatsapp.net`);
+        const result = await sock.groupParticipantsUpdate(groupJid, jids, action);
         res.json({ success: true, result });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao atualizar participantes do grupo.', detail: error.message });

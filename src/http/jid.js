@@ -5,9 +5,11 @@
  * `${clean}@s.whatsapp.net` para os demais. Retorna null se vazio.
  */
 function formatJid(number) {
-    if (!number) return null;
-    const clean = String(number).replace(/@.*/g, '').replace(/[^0-9]/g, '');
-    if (number.includes('@g.us')) return `${clean}@g.us`;
+    if (number === null || number === undefined) return null;
+    const str = String(number);
+    const clean = str.replace(/@.*/g, '').replace(/[^0-9]/g, '');
+    if (!clean) return null;
+    if (str.includes('@g.us')) return `${clean}@g.us`;
     return `${clean}@s.whatsapp.net`;
 }
 
@@ -22,7 +24,7 @@ function formatJid(number) {
  */
 async function resolveJid(sock, number, { strict = true } = {}) {
     if (!strict) {
-        if (!number) return null;
+        if (number === null || number === undefined || number === '') return null;
         const str = String(number);
         if (str.includes('@g.us') || str.includes('@broadcast') || str.includes('@newsletter') || str.includes('@lid')) {
             return str;
@@ -40,7 +42,10 @@ async function resolveJid(sock, number, { strict = true } = {}) {
     if (typeof number === 'string' && (number.includes('@g.us') || number.includes('@broadcast') || number.includes('@newsletter') || number.includes('@lid'))) {
         return number;
     }
-    const cleanNumber = String(number).replace(/@.*/g, '').replace(/[^0-9]/g, '');
+    const cleanNumber = String(number ?? '').replace(/@.*/g, '').replace(/[^0-9]/g, '');
+    if (!cleanNumber) {
+        throw new Error('Número inválido: informe apenas dígitos ou um JID válido.');
+    }
 
     const [result] = await sock.onWhatsApp(cleanNumber);
 
@@ -56,7 +61,7 @@ async function resolveJid(sock, number, { strict = true } = {}) {
  * correspondência exata, por inclusão ou pelos últimos 8 dígitos.
  */
 function matchPhone(contactNum, searchNum) {
-    if (!contactNum || !searchNum) return false;
+    if (contactNum === null || contactNum === undefined || searchNum === null || searchNum === undefined) return false;
     const cClean = String(contactNum).replace(/[^0-9]/g, '');
     const sClean = String(searchNum).replace(/[^0-9]/g, '');
     if (!cClean || !sClean) return false;

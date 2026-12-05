@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { formatJid } = require('../http/jid');
+const { ValidationCollector, normalizeTargetList, toSafeString } = require('../http/validation');
+const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 const { handleFindContacts } = require('./findContactsHelper');
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
@@ -13,15 +15,20 @@ const { buildContactResolver } = require('../whatsapp/contactsBatch');
 router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
-        const { numbers } = req.body;
+        const { numbers } = req.body || {};
+        // P2-1: `numbers` pode ser número, string, array misto ou null; itens
+        // inválidos são descartados e nunca viram "null"/"[object Object]".
+        const cleanNumbers = normalizeTargetList(numbers) || [];
+        if (cleanNumbers.length === 0) {
+            return res.status(400).json({ status: 'ERROR', message: 'Campo "numbers" é obrigatório (array de números).' });
+        }
         const sock = whatsapp.getSocket(instance);
         const store = whatsapp.getStore(instance);
-        const list = Array.isArray(numbers) ? numbers : [numbers];
+        const list = cleanNumbers;
 
 
         const results = [];
-        for (const num of list) {
-            const clean = String(num).replace(/[^0-9]/g, '');
+        for (const clean of list) {
             const [check] = await sock.onWhatsApp(clean);
             if (check && check.exists) {
                 const jid = check.jid;
@@ -108,17 +115,31 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
 router.post('/chat/sendPresence/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
-        const { number, presence, delay } = req.body;
+        const { number, presence, delay } = req.body || {};
+        // P2-1: destinatário e `delay` (teto seguro) validados antes do socket.
+        const v = new ValidationCollector('Parâmetro "number" é obrigatório e válido.');
+        const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.');
+        let delayMs = 0;
+        if (delay !== undefined && delay !== null && delay !== '') {
+            const limits = delayLimits('presence');
+            delayMs = v.normalizeOptionalNumber('delay', delay, {
+                min: limits.min,
+                max: limits.max,
+                message: `"delay" deve ser inteiro entre ${limits.min} e ${limits.max} ms.`
+            }) || 0;
+        }
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(instance);
-        const jid = await resolveJid(sock, number);
+        const jid = await resolveJid(sock, target);
 
         await sock.sendPresenceUpdate(presence || 'composing', jid);
-        if (delay && delay > 0) {
+        if (delayMs > 0) {
             setTimeout(async () => {
                 try {
                     await sock.sendPresenceUpdate('paused', jid);
                 } catch (_) { }
-            }, delay);
+            }, delayMs);
         }
         res.json({ status: 'SUCCESS' });
     } catch (e) {
@@ -213,11 +234,17 @@ router.get('/chat/findContacts/:instance', validateInstanceParam, requireConnect
 router.post('/chat/updateContact/:instance', validateInstanceParam, requireConnection, (req, res) => {
     try {
         const { instance } = req.params;
-        const { number, name, pushName } = req.body;
-        if (!number || (!name && !pushName)) {
-            return res.status(400).json({ status: 'ERROR', message: 'Parâmetro number e name (ou pushName) são obrigatórios.' });
+        const { number, name, pushName } = req.body || {};
+        // P2-1: número/nome normalizados; `updateContact` nunca recebe objeto/array.
+        const v = new ValidationCollector('Parâmetro number e name (ou pushName) são obrigatórios.');
+        const target = v.requireTarget('number', number, 'Parâmetro number e name (ou pushName) são obrigatórios.');
+        const safeName = toSafeString(name);
+        const safePushName = toSafeString(pushName);
+        if (!safeName && !safePushName) {
+            v.details.push({ field: 'name', message: 'Parâmetro number e name (ou pushName) são obrigatórios.' });
         }
-        const updated = whatsapp.updateContact(instance, { number, name, pushName });
+        if (v.hasErrors) return v.respond(res);
+        const updated = whatsapp.updateContact(instance, { number: target, name: safeName || undefined, pushName: safePushName || undefined });
         res.json({ status: 'SUCCESS', contact: updated });
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -240,7 +267,8 @@ router.post('/chat/fetchHistoryOnDemand/:instance', validateInstanceParam, requi
     try {
         const { instance } = req.params;
         const { jid, remoteJid, count } = req.body || {};
-        const targetJid = jid || remoteJid;
+        // P2-1: JID aceita número ou `@g.us`/`@lid` e nunca é objeto/array.
+        const targetJid = toSafeString(jid) || toSafeString(remoteJid);
         if (!targetJid) {
             return res.status(400).json({ status: 'ERROR', message: 'Parâmetro jid é obrigatório.' });
         }
@@ -256,11 +284,13 @@ router.post('/chat/saveContactOnDevice/:instance', validateInstanceParam, requir
     try {
         const { instance } = req.params;
         const { phone, number, name } = req.body || {};
-        const targetPhone = phone || number;
-        if (!targetPhone || !name) {
+        // P2-1: `phone`/`number` e `name` normalizados antes de chamar o domínio.
+        const targetPhone = toSafeString(phone) || toSafeString(number);
+        const safeName = toSafeString(name);
+        if (!targetPhone || !safeName) {
             return res.status(400).json({ status: 'ERROR', message: 'Parâmetros phone e name são obrigatórios.' });
         }
-        const result = await whatsapp.saveContactToWhatsApp(instance, { phone: targetPhone, name });
+        const result = await whatsapp.saveContactToWhatsApp(instance, { phone: targetPhone, name: safeName });
         res.json(result);
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
@@ -268,29 +298,8 @@ router.post('/chat/saveContactOnDevice/:instance', validateInstanceParam, requir
 });
 
 // POST /chat/findMessages/:instance (Histórico com paginação)
-router.post('/chat/findMessages/:instance', validateInstanceParam, requireConnection, (req, res) => {
-    try {
-        const { instance } = req.params;
-        const { where, options } = req.body || {};
-
-        const remoteJid = where?.key?.remoteJid || where?.key?.remoteJidAlt || null;
-        const limit = Number(options?.offset) || 20;
-
-        let messagesList = whatsapp.findChatMessagesByPhone(instance, remoteJid);
-
-        // Ordena por timestamp descendente
-        messagesList.sort((a, b) => (Number(b.messageTimestamp || 0)) - (Number(a.messageTimestamp || 0)));
-
-        const records = messagesList.slice(0, limit);
-        res.json({
-            messages: {
-                records: records
-            }
-        });
-    } catch (e) {
-        res.status(500).json({ status: 'ERROR', message: e.message });
-    }
-});
+// P2-1: handler movido para `evolution/findMessages.js` (mantém este arquivo ≤ 350 linhas).
+router.post('/chat/findMessages/:instance', validateInstanceParam, requireConnection, require('./findMessages'));
 
 // POST /chat/getBase64FromMediaMessage/:instance
 router.post('/chat/getBase64FromMediaMessage/:instance', validateInstanceParam, requireConnection, async (req, res) => {
