@@ -7,7 +7,9 @@ Atualizar sempre que mover ou criar módulos.
 
 | Arquivo | Linhas | Responsabilidade |
 |---|---:|---|
-| `src/server.js` | 89 | Bootstrap Express, middlewares (`JSON_BODY_LIMIT`, erro do multer), montagem de routers, GC de uploads e auto-conexão de sessões. |
+| `src/server.js` | 50 | Bootstrap: carrega `.env`, avisos críticos de segurança (API key/CORS), cria o app via `src/app.js`, GC de uploads e auto-conexão de sessões. |
+| `src/app.js` | 50 | Composição do app (P0-3): CORS configurável, JSON/urlencoded (`JSON_BODY_LIMIT`), erro do multer, estáticos, `/health` + `/docs` públicos e delegação para `src/http/mounts.js`. Sem `listen`/auto-conexão (testável). |
+| `src/http/mounts.js` | 59 | Montagem (P0-3): gate ÚNICO de `apiKeyAuth` (pulando stream/token SSE, que têm auth própria) + espelhos de raiz P0-1 + `app.use('/api', routes)` + `app.use(evolutionRoutes)` + `app.use('/api', evolutionRoutes)`. |
 | `src/whatsapp.js` | 32 | Fachada fina: apenas importa e reexporta os módulos de `src/whatsapp/*` (incluindo `globalDirectory`). |
 | `src/whatsapp/connection.js` | 248 | Conexão/socket: `connectToWhatsApp`, cache de versão WA, `installStatusStanzaAck`, getters (`getSocket`, `getStatus`, `getQrCode`, `getStore`, `getSavedSessionIds`, `getAllSessions`). |
 | `src/whatsapp/connectionHandler.js` | 125 | Handler de `connection.update` (QR, close/open, reconexão com backoff) e helpers (`getDisconnectReasonName`, `computeReconnectDelayMs`). |
@@ -24,7 +26,9 @@ Atualizar sempre que mover ou criar módulos.
 | `src/whatsapp/statuses.js` | 125 | Status/stories em memória (`pruneStatuses`, `recordStatusMessage`, `recordStatusReceipt`). |
 | `src/whatsapp/messages.js` | 199 | Operações de mensagem/mídia (`findChatMessagesByPhone`, `getMessageMetadata`, `downloadMedia`, `fetchChatHistory`). |
 | `src/routes.js` | 31 | Agregador fino: importa e monta os sub-routers de `src/routes/*` preservando a ordem histórica exata das rotas. |
-| `src/routes/sse.js` | 62 | SSE de atendimento: `/atendimento-events/stream` e `/atendimento-events/emit` (`atendimentoSseClients`, `broadcastAtendimentoSse`). |
+| `src/routes/sse.js` | 131 | SSE de atendimento: `/atendimento-events/stream`, `/atendimento-events/emit` (`atendimentoSseClients`, `broadcastAtendimentoSse`) e `POST /sse-token` (auth explícita via `apiKeyAuth`). O stream aceita header de API key OU `?sseToken=` (token efêmero de uso único); a API key permanente nunca é aceita na query. |
+| `src/http/cors.js` | 111 | CORS da P0-3: `CORS_ORIGINS` (CSV, origens exatas), sem `Origin` sempre aceito, produção sem allowlist bloqueia cross-origin (same-origin liberado) e aviso de boot. |
+| `src/http/sseTokens.js` | 84 | Tokens SSE efêmeros (P0-3): `crypto.randomBytes(32)`, uso único, TTL 60s e limpeza lazy de expirados. |
 | `src/routes/directory.js` | 43 | Diretório global: `/directory/sync-crm`, `/directory/stats`, `/directory/resolve/:query`. |
 | `src/routes/sessions.js` | 140 | Sessões (`/sessions`, `start`, `status`, `qr`, `logout`, `session`, `webhook`, `online-status`) e segmento `buttonSettingsRouter` (`button-settings`). |
 | `src/routes/chats.js` | 324 | `router`: `check-number` e `profile/:phone`; `listRouter`: `chats*` e `contacts*`. |
@@ -53,20 +57,24 @@ Atualizar sempre que mover ou criar módulos.
 | `src/http/buttons.js` | 141 | Helpers de botões: `sendFallbackTextAndCodes`, `formatInteractiveButtons`, `buildInteractiveMessageContent`, `generateInteractiveMessage`. |
 | `src/globalDirectory.js` | 459 | Diretório global de contatos (SQLite). Único arquivo acima do limite de 350 linhas (exceção aprovada do P00; não modularizado). |
 | `src/sqliteAuthState.js` | 300 | Persistência de estado de autenticação (auth state) em SQLite. |
-| `src/apiKeyAuth.js` | 57 | Middleware de autenticação por API key. |
+| `src/apiKeyAuth.js` | 100 | Autenticação por API key (`API_KEYS` e alias `API_KEY`): headers `x-api-key`/`apikey`/`Authorization: Bearer`. Em `NODE_ENV=production` sem chave é fail-closed (HTTP 503) e loga erro crítico no boot; em dev/teste permanece aberto. |
 
 ## Alvo modular
 
 ```mermaid
 graph TD
   server[src/server.js]
+  app[src/app.js]
 
-  server --> http[src/http/*]
-  server --> routes[src/routes/*]
-  server --> evo[src/evolution/*]
-  server --> wa[src/whatsapp/*]
+  server --> app
+  app --> http[src/http/*]
+  app --> routes[src/routes/*]
+  app --> evo[src/evolution/*]
+  app --> wa[src/whatsapp/*]
 
   http --> httpmw[middlewares: auth, cors, json]
+  http --> httpcors[cors: CORS_ORIGINS / same-origin]
+  http --> httpsse[sseTokens: token efêmero de uso único]
   http --> httperr[error handling]
 
   httputil[src/http/: shared helpers]
@@ -232,13 +240,54 @@ graph TD
   (`setInterval(...).unref()`), removendo arquivos de `UPLOADS_DIR` mais antigos que
   `UPLOAD_ORPHAN_TTL_MS` (1h); desativado quando `NODE_ENV=test`.
 
+## Segurança P0-3 (CORS, API key fail-closed, SSE e mounts)
+
+- **CORS** (`src/http/cors.js`): `CORS_ORIGINS` é lido a cada requisição (CSV de
+  origens exatas, com `trim` e remoção de vazios). Requisições sem header `Origin`
+  (PHP/Laravel, cURL, healthchecks) são sempre aceitas. Com allowlist, apenas as
+  origens listadas recebem cabeçalhos CORS. Sem `CORS_ORIGINS`:
+  `NODE_ENV=production` bloqueia cross-origin desconhecido e libera same-origin;
+  dev/teste permanece permissivo. O boot em produção sem allowlist emite
+  `console.warn` orientando configurar `CORS_ORIGINS`.
+- **API key fail-closed** (`src/apiKeyAuth.js`): variáveis `API_KEYS` e `API_KEY`
+  (CSV). Em `NODE_ENV=production` sem nenhuma chave, todas as rotas de API
+  respondem HTTP 503 JSON (configuração ausente) e o boot loga erro crítico.
+  Em dev/teste, sem chave a API continua aberta. Headers aceitos:
+  `x-api-key`, `apikey` e `Authorization: Bearer <key>`.
+- **SSE sem quebrar o EventSource** (`src/routes/sse.js` + `src/http/sseTokens.js`):
+  `POST /api/sse-token` (auth explícita via `apiKeyAuth` na própria rota) emite
+  um token aleatório de 32 bytes, uso único, TTL 60s e limpeza lazy. O stream
+  `/api/atendimento-events/stream` aceita somente header de API key ou
+  `?sseToken=<token>`; a API key permanente nunca é aceita na query string.
+  Tokens expirados/usados → HTTP 401; produção sem chave → HTTP 503.
+- **Gate único de autenticação** (`src/http/mounts.js`, chamado por `src/app.js`):
+  `/health`, `/docs` e `public/` ficam antes do middleware; depois dele são
+  registrados, na ordem histórica, espelhos de raiz P0-1
+  (`valueRoutes`/`evolutionValueRoutes`), `app.use('/api', routes)`,
+  `app.use(evolutionRoutes)` e `app.use('/api', evolutionRoutes)`. Assim
+  `apiKeyAuth` roda uma única vez por requisição (sem dupla execução em mounts
+  encadeados) e protege nativas, Evolution e raiz. As únicas exceções ao gate
+  são o stream (`header ou token efêmero`) e `POST /api/sse-token` (que aplica
+  `apiKeyAuth()` explicitamente na própria rota), ambos com auth própria.
+  Nenhum prefixo/rota de cliente foi removido.
+- **Painel** (`public/index.html`): a API key pode ser configurada no botão
+  “🔑 API Key” (localStorage) e é injetada em todas as chamadas via `x-api-key`.
+  Antes de abrir o `EventSource`, o painel solicita `POST /api/sse-token` e usa
+  `?sseToken=...`; se o backend não exigir chave/estiver em dev, o fallback sem
+  token mantém a conexão funcionando. Cada reconexão pede um novo token.
+
 ## Contrato
 
 - Snapshot de exports de `whatsapp` e das rotas Express em `tests/snapshots/contracts.json`.
+  A P0-3 adiciona apenas `POST /sse-token` às rotas nativas (71 → 72); as 71
+  rotas anteriores permanecem intactas e na mesma ordem.
 - Validar com `npm run test:contract` antes de concluir qualquer fase.
 - `npm test` executa toda a suíte (`node --test tests/*.test.js`): contrato de rotas/exports,
-  testes isolados de `src/whatsapp/*` (com mocks) e smoke HTTP ponta a ponta
+  testes isolados de `src/whatsapp/*` (com mocks), smoke HTTP ponta a ponta
   (`tests/smoke.http.test.js`), que monta um app Express efêmero com `src/routes` +
   `src/evolutionRoutes` (sem importar `server.js`) e valida respostas reais de rotas
-  somente-leitura. O smoke intercepta `better-sqlite3` para um banco em memória, portanto
-  nunca toca em `global_directory.db`, `webhooks.json` ou `session_settings.json`.
+  somente-leitura, e os testes de segurança P0-1/P0-2/P0-3 (`tests/security.p0*.test.js`).
+  Os testes interceptam `better-sqlite3` para um banco em memória e redirecionam
+  `UPLOADS_DIR`/`webhooks.json`/`session_settings.json` para diretórios temporários,
+  portanto nunca tocam em `global_directory.db`, `webhooks.json`, `session_settings.json`,
+  `labels_*.json` ou `uploads/` reais.

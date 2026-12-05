@@ -1,11 +1,28 @@
 const express = require('express');
 const router = express.Router();
+const { getApiKeys, extractKey, isValidApiKey, isProduction, apiKeyAuth } = require('../apiKeyAuth');
+const { issueSseToken, consumeSseToken, SSE_TOKEN_TTL_MS } = require('../http/sseTokens');
 
 // ==========================================
 // 0. SSE HUB DE ATENDIMENTO EM TEMPO REAL
 // ==========================================
 
 const atendimentoSseClients = new Set();
+
+// Caminhos montados em `/api` que têm autenticação própria e, por isso, são
+// pulados pelo gate global para não executar `apiKeyAuth` duas vezes:
+// - stream: aceita header de API key OU token efêmero (`?sseToken=`);
+// - sse-token: protegido pelo `apiKeyAuth()` declarado na própria rota.
+const SSE_SELF_AUTH_PATHS = new Set([
+    '/api/atendimento-events/stream',
+    '/api/sse-token'
+]);
+
+function isSseSelfAuthenticatedRequest(req) {
+    if (!req || typeof req.path !== 'string') return false;
+    const path = req.path.replace(/\/+$/, '') || '/';
+    return SSE_SELF_AUTH_PATHS.has(path);
+}
 
 function broadcastAtendimentoSse(payload) {
     const dataStr = `event: atendimento\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -18,7 +35,57 @@ function broadcastAtendimentoSse(payload) {
     }
 }
 
-router.get('/atendimento-events/stream', (req, res) => {
+/**
+ * Auth exclusiva do stream SSE:
+ * - header padrão de API key (clientes server-to-server) OU
+ * - `?sseToken=<token efêmero de uso único>` (EventSource do browser).
+ * A API_KEY permanente NUNCA é aceita na query string.
+ * Fail-closed em produção quando nenhuma chave está configurada.
+ */
+function requireSseAuth(req, res, next) {
+    const keys = getApiKeys();
+    if (keys.length === 0) {
+        if (isProduction()) {
+            return res.status(503).json({
+                success: false,
+                error: 'API key não configurada no servidor. Defina API_KEY ou API_KEYS em NODE_ENV=production.'
+            });
+        }
+        return next(); // dev/teste sem chave: mantém aberto para o painel local
+    }
+
+    const headerKey = extractKey(req);
+    if (headerKey) {
+        if (isValidApiKey(headerKey)) return next();
+        return res.status(401).json({ success: false, error: 'API key inválida.' });
+    }
+
+    const token = typeof req.query.sseToken === 'string' ? req.query.sseToken : null;
+    if (token && consumeSseToken(token)) return next();
+
+    return res.status(401).json({
+        success: false,
+        error: 'Autenticação SSE ausente ou inválida. Use POST /api/sse-token (token de uso único) ou o header x-api-key.'
+    });
+}
+
+// Emite um token efêmero de uso único para o EventSource do painel.
+// Autenticada explicitamente por `apiKeyAuth()` aqui (o gate global pula esta
+// rota para não rodar o middleware duas vezes). Em produção sem chave a própria
+// `apiKeyAuth` responde HTTP 503 (fail-closed).
+router.post('/sse-token', apiKeyAuth(), (req, res) => {
+    const keys = getApiKeys();
+    const { token, expiresAt } = issueSseToken();
+    return res.json({
+        success: true,
+        token,
+        expiresIn: Math.floor(SSE_TOKEN_TTL_MS / 1000),
+        expiresAt,
+        apiKeyRequired: keys.length > 0
+    });
+});
+
+router.get('/atendimento-events/stream', requireSseAuth, (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -60,3 +127,5 @@ router.post('/atendimento-events/emit', (req, res) => {
 });
 
 module.exports = router;
+module.exports.isSseSelfAuthenticatedRequest = isSseSelfAuthenticatedRequest;
+module.exports.requireSseAuth = requireSseAuth;

@@ -88,6 +88,7 @@
     }
   },
   "routes": [
+    "POST /sse-token",
     "GET /atendimento-events/stream",
     "POST /atendimento-events/emit",
     "POST /directory/sync-crm",
