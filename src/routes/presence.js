@@ -3,6 +3,8 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { ValidationCollector, toPhoneJid } = require('../http/validation');
 const { delayLimits } = require('../http/validationLimits');
+const { createContext } = require('../services/context');
+const presence = require('../services/presence');
 
 // ==========================================
 // PRESENÇA (`POST /:sessionId/presence`)
@@ -38,7 +40,7 @@ presenceRouter.post('/:sessionId/presence', validateSessionParam, requireConnect
         if (v.hasErrors) return v.respond(res);
 
         const jid = toPhoneJid(target);
-        const sock = whatsapp.getSocket(req.params.sessionId);
+        const sock = createContext(whatsapp, req.params.sessionId).socket;
         
         console.log(`\n================ [PRESENCE UPDATE INÍCIO] ================`);
         console.log(`[${req.params.sessionId}] Destino : ${jid}`);
@@ -47,30 +49,25 @@ presenceRouter.post('/:sessionId/presence', validateSessionParam, requireConnect
         console.log(`[${req.params.sessionId}] Modo de espera (wait): ${wait ? 'SIM (síncrono)' : 'NÃO (assíncrono em background)'}`);
         console.log(`[${req.params.sessionId}] Horário : ${new Date().toISOString()}`);
 
-        await sock.sendPresenceUpdate(action, jid);
+        await presence.sendPresence(sock, jid, action);
         console.log(`[${req.params.sessionId}] Status "${action}" enviado com sucesso ao WhatsApp.`);
 
         if (parsedDuration && parsedDuration > 0) {
             if (wait) {
                 // Se wait=true, a requisição aguarda o tempo todo antes de responder
-                await new Promise(resolve => setTimeout(resolve, parsedDuration));
-                await sock.sendPresenceUpdate('paused', jid).catch(() => {});
+                await presence.pauseWithDelay(sock, jid, parsedDuration);
                 const elapsed = Date.now() - startTime;
                 console.log(`[${req.params.sessionId}] Status "paused" enviado. Ficou "${action}" por exatamente: ${elapsed} ms.`);
                 console.log(`================ [PRESENCE UPDATE FIM] ================\n`);
                 return res.json({ success: true, action, durationMs: parsedDuration, elapsedMs: elapsed });
             } else {
-                // Assíncrono com setTimeout
-                setTimeout(async () => {
-                    try {
-                        await sock.sendPresenceUpdate('paused', jid);
-                        const elapsed = Date.now() - startTime;
-                        console.log(`[${req.params.sessionId}] Status "paused" enviado após timeout. Ficou "${action}" por: ${elapsed} ms.`);
-                        console.log(`================ [PRESENCE UPDATE FIM] ================\n`);
-                    } catch (err) {
-                        console.error(`[${req.params.sessionId}] Erro ao pausar presença:`, err.message);
-                    }
-                }, parsedDuration);
+                // Assíncrono: agenda o "paused" em background (sem bloquear a resposta).
+                presence.schedulePause(sock, jid, parsedDuration, {
+                    onError: (err) => console.error(`[${req.params.sessionId}] Erro ao pausar presença:`, err.message)
+                });
+                const elapsed = Date.now() - startTime;
+                console.log(`[${req.params.sessionId}] Status "paused" agendado após timeout. Ficou "${action}" por: ${elapsed} ms.`);
+                console.log(`================ [PRESENCE UPDATE FIM] ================\n`);
             }
         } else {
             console.log(`================ [PRESENCE UPDATE FIM (sem duration)] ================\n`);

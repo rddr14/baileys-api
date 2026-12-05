@@ -7,6 +7,7 @@ const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../htt
 const { buildContactResolver } = require('../whatsapp/contactsBatch');
 const { ValidationCollector, toSafeString } = require('../http/validation');
 const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
+const contactIdentity = require('../services/contacts');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -58,31 +59,12 @@ router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection
             profilePicUrl = await sock.profilePictureUrl(jid, 'image');
         } catch (_) {}
 
-        let name = null;
-        const contact = store?.contacts?.[jid] || store?.contacts?.[cleanNumber];
-        if (contact && (contact.name || contact.notify || contact.verifiedName)) {
-            name = contact.name || contact.notify || contact.verifiedName;
-        }
-        if (!name && store?.chats?.[jid]) {
-            name = store.chats[jid].name || store.chats[jid].pushName;
-        }
-
-        let pushName = contact?.notify || null;
-        if (!pushName && store?.messages?.[jid]) {
-            const msgs = store.messages[jid];
-            for (let i = msgs.length - 1; i >= 0; i--) {
-                if (!msgs[i].key?.fromMe && msgs[i].pushName) {
-                    pushName = msgs[i].pushName;
-                    break;
-                }
-            }
-        }
-        if (!pushName && store?.chats?.[jid]) {
-            pushName = store.chats[jid].pushName || null;
-        }
-        if (!pushName) {
-            pushName = whatsapp.findGlobalPushName(jid) || null;
-        }
+        // P2-3: cascata de nome/pushName/identidade em services/contacts.
+        const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, cleanNumber);
+        const name = identity.name;
+        const pushName = identity.pushName;
+        const contact = identity.contact;
+        const dir = identity.identity;
 
         let userStatus = null;
         try {
@@ -95,22 +77,19 @@ router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection
             }
         } catch (_) {}
 
-        const dir = whatsapp.globalDirectory.resolveIdentity(jid)
-            || whatsapp.globalDirectory.resolveIdentity(cleanNumber);
-
         res.json({
             exists: true,
             jid: jid,
             number: cleanNumber,
-            name: name || dir?.name || pushName || null,
-            pushName: pushName || dir?.pushName || name || null,
-            pushname: pushName || dir?.pushName || name || null,
+            name,
+            pushName,
+            pushname: pushName,
             crmName: dir?.crmName || null,
             crmContext: dir?.crmContext || null,
             verifiedName: contact?.verifiedName || dir?.verifiedName || null,
             status: userStatus || null,
             profilePicUrl,
-            lid: check.lid || contact?.lid || dir?.lid || null,
+            lid: identity.lid,
             isBusiness: Boolean(dir?.isBusiness)
         });
     } catch (error) {
