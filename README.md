@@ -1,367 +1,428 @@
-Baileys WhatsApp API Engine & Evolution API Compatibility Layer
-Esta API REST foi desenvolvida em Node.js com a biblioteca `@whiskeysockets/baileys` e oferece:
-Camada Nativa Baileys API (`/api/:sessionId/...`) para controle total de sessões, mensagens, mídias, botões interativos e labels.
-Camada de Compatibilidade Direta com Evolution API v2 (atendendo chamadas com ou sem prefixo `/api` como `/group/fetchAllGroups/{instance}`, `/message/sendText/{instance}`, `/message/sendButtons/{instance}`, etc.), permitindo que services PHP/Laravel (`EvolutionApiService.php` ou `BaileysApiService.php`) funcionem sem qualquer alteração.
-Proteção Anti-Bloqueio para Pix & 2FA (`cta_copy`) com monitoramento real de entrega (2º check / `DELIVERY_ACK`), fallback automático em texto puro e Kill-Switch configurável por sessão.
-Multi-Sessões Simultâneas com painel web interativo (`public/index.html`), reconexão automática e webhooks individuais por instância.
+# baileys-api
+
+API REST em **Node.js 20** construída sobre [`@whiskeysockets/baileys`](https://github.com/WhiskeySockets/Baileys),
+com **duas camadas de compatibilidade**:
+
+- **API nativa Baileys** — rotas `/api/:sessionId/...` para controle total de sessões,
+  mensagens, mídia, botões interativos, grupos, etiquetas, catálogo, status/stories e
+  diretório global de contatos.
+- **Camada de compatibilidade Evolution API v2** — rotas como
+  `/message/sendText/:instance` e `/group/fetchAllGroups/:instance`, atendidas **com ou
+  sem** o prefixo `/api`, permitindo que serviços PHP/Laravel (`EvolutionApiService.php`,
+  `BaileysApiService.php`) funcionem sem alteração.
+
+O projeto passou pelas fases **P00** (Strangler Fig, modularização sem mudar contrato),
+**P0** (segurança de identificadores/secrets, anti-SSRF, limites e CORS),
+**P1** (P1-1 SQLite WAL + shutdown gracioso, **P1-2 fila de webhooks**, P1-3
+observabilidade/logs) e **P2** (P2-1 validação de borda, P2-2 segurança perimetral/rate
+limit/cache, P2-3 Service Layer). Este documento reflete o estado atual do código.
+
+> 🔐 **Segurança/LGPD:** este repositório **nunca** versiona `.env`, `.db`/WAL, secrets de
+> webhook, `uploads/` nem dados pessoais. Os exemplos abaixo usam valores fictícios.
+
 ---
-🚀 Guia de Instalação no Servidor
-Você pode instalar a API em qualquer servidor VPS (Ubuntu, Debian, etc.) de duas maneiras:
+
+## Índice
+
+1. [Visão geral e arquitetura](#1-visão-geral-e-arquitetura)
+2. [Estrutura modular](#2-estrutura-modular)
+3. [Variáveis de ambiente](#3-variáveis-de-ambiente)
+4. [Segurança implementada](#4-segurança-implementada)
+5. [Estabilidade e observabilidade](#5-estabilidade-e-observabilidade)
+6. [Execução local](#6-execução-local)
+7. [Produção com PM2](#7-produção-com-pm2)
+8. [Docker](#8-docker)
+9. [Testes e qualidade](#9-testes-e-qualidade)
+10. [Referência rápida de endpoints](#10-referência-rápida-de-endpoints)
+11. [Operação do servidor](#11-operação-do-servidor)
+
 ---
-Opção 1: Instalação Nativa via SSH com PM2 (Mais Leve)
-> **Recomendado para servidores com pouca memória RAM (1 GB a 2 GB).**  
-> Consumo mínimo de recursos, sem o overhead de containers.
-Passo 1: Conecte via SSH no servidor e clone o repositório
-```bash
-git clone https://github.com/rddr14/baileys-api.git
-cd baileys-api
+
+## 1. Visão geral e arquitetura
+
+```mermaid
+graph TD
+  client[Cliente: PHP/Laravel, Painel web, cURL] -->|HTTP| app[src/app.js]
+  server[src/server.js<br/>bootstrap] --> app
+  server -->|listen + auto-connect| pm2[PM2 / Docker]
+
+  app --> mw["Middlewares globais<br/>requestId · helmet · CORS · JSON/urlencoded · multer-errors"]
+  app --> pub["Públicos<br/>/health · /docs · public/"]
+  app --> gate["Gate ÚNICO apiKeyAuth<br/>(src/http/mounts.js)"]
+  gate --> value["Espelhos de raiz P0-1<br/>valueRoutes"]
+  gate --> native["/api → src/routes/*"]
+  gate --> evo["/ e /api → src/evolution/*"]
+
+  native --> services[src/services/*<br/>messaging · presence · contacts · context]
+  evo --> services
+  native --> fac["src/whatsapp.js (fachada)"]
+  evo --> fac
+  fac --> wa[src/whatsapp/*<br/>connection · lifecycle · store · webhooks · persistence]
+  services --> wa
+  wa --> sqlite[(SQLite WAL<br/>auth_info_*.db · global_directory.db)]
+  wa --> files[(JSON atômico<br/>webhooks · settings · labels)]
+  wa --> queue[[Fila de webhooks<br/>concorrência · retry · métricas]]
+  queue -->|HTTP + HMAC| dest[Destino do webhook]
+  native --> http[src/http/*<br/>helpers compartilhados]
+  evo --> http
 ```
-Passo 2: Execute o script de instalação automatizado
-O instalador cuidará de atualizar os pacotes, instalar o Node.js 20 LTS, o PM2, as dependências do projeto e subir a aplicação:
-```bash
-chmod +x install.sh
-./install.sh
-```
-Comandos úteis no dia a dia (PM2):
-Ver logs em tempo real: `pm2 logs baileys-api`
-Status do serviço: `pm2 status`
-Reiniciar aplicação: `pm2 restart baileys-api`
-Parar aplicação: `pm2 stop baileys-api`
-Garantir inicialização no boot do servidor: `pm2 startup && pm2 save`
+
+**Princípios arquiteturais:**
+
+- **Gate único de autenticação** (`src/http/mounts.js`): `apiKeyAuth` roda uma única vez
+  por requisição, protegendo nativas, Evolution e espelhos de raiz. As exceções com auth
+  própria são o stream SSE e `POST /api/sse-token`.
+- **`app.js` separado de `server.js`**: o app é testável sem `listen`/auto-conexão.
+- **Service Layer** (`src/services/*`, sem estado e com dependência injetada) concentra a
+  regra comum de envio/presença/identidade; rotas e Evolution viram **adaptadores de
+  transporte** finos. Fluxo unidirecional `routes|evolution → services → builtins`.
+- **Sem dependências circulares** entre módulos (validado por `npm run check:cycles`).
+
 ---
-Opção 2: Instalação via Docker & Docker Compose (Mais Prático)
-> **Recomendado para servidores a partir de 2 GB de RAM ou quem busca isolamento total.**  
-> Não requer instalação de Node.js no host e funciona identicamente em qualquer distribuição Linux.
-Passo 1: Clone o repositório
-```bash
-git clone https://github.com/rddr14/baileys-api.git
-cd baileys-api
+
+## 2. Estrutura modular
+
 ```
-Passo 2: Prepare o arquivo de ambiente
+src/
+├── server.js            # bootstrap: .env, avisos, createApp, auto-connect, GC, shutdown
+├── app.js               # composição Express (CORS, helmet, JSON limit, /health, /docs)
+├── apiKeyAuth.js        # API key (fail-closed em produção)
+├── routes.js            # agregador nativo (ordem histórica exata)
+├── evolutionRoutes.js   # agregador Evolution (ordem histórica exata)
+├── whatsapp.js          # fachada que reexporta src/whatsapp/*
+├── sqliteAuthState.js   # auth state em SQLite (WAL)
+├── globalDirectory.js   # diretório global de contatos (SQLite WAL)
+├── globalDirectorySchema.js
+│
+├── http/                # infraestrutura HTTP sem domínio
+│   ├── mounts.js · middlewares.js · uploads.js · sessionUrlGuard.js
+│   ├── cors.js · securityHeaders.js · rateLimit.js · requestContext.js
+│   ├── sseClients.js · sseTokens.js · shutdown.js · metrics.js
+│   ├── jid.js · validation.js · validationValues.js · validationLimits.js
+│   └── buttons.js · messagePreview.js
+│
+├── routes/              # API nativa (/api/*)  — 73 rotas
+│   ├── sessions.js · chats.js · chatsSaveDevice.js · messages.js
+│   ├── messagesButtons.js · presence.js · groups.js · labels.js
+│   ├── catalog.js · statuses.js · directory.js · sse.js · health.js
+│   └── valueRoutes.js
+│
+├── evolution/           # compatibilidade Evolution v2 — 41 rotas
+│   ├── instances.js · webhooks.js · messages.js · sendButtons.js
+│   ├── chats.js · findContactsHelper.js · findMessages.js
+│   ├── groups.js · labels.js · statuses.js · shared.js · valueRoutes.js
+│
+├── services/            # Service Layer (P2-3), sem estado
+│   ├── context.js · messaging.js · presence.js · contacts.js
+│
+├── whatsapp/            # domínio Baileys
+│   ├── connection.js · connectionHandler.js · lifecycle.js · state.js
+│   ├── store.js · persistence.js · deliveryAck.js
+│   ├── contacts.js · contactsBatch.js · identities.js · messages.js
+│   ├── statuses.js · statusOperations.js · profileStatus.js
+│   └── webhooks.js · webhookQueue.js · webhookQueueHelpers.js · webhookQueueMetrics.js
+│
+└── utils/               # utilidades sem dependência de domínio
+    ├── logger.js · memoryCache.js · atomicWrite.js · sqlite.js
+    ├── ssrf.js · uploadCleanup.js · sessionId.js · onWhatsAppCache.js
+```
+
+> Detalhamento por arquivo (responsabilidades, exports e regras de dependência) em
+> [`docs/ai/SYSTEM_MAP.md`](docs/ai/SYSTEM_MAP.md).
+
+**Limite de tamanho (AGENTS.md):** máximo alvo de **350 linhas** por arquivo em `src/`
+(a exceção histórica aprovada é `globalDirectory.js`). Ao mover rotas, **preserve a ordem
+de registro** — ela faz parte do contrato HTTP (garantido pelo snapshot em `tests/`).
+
+---
+
+## 3. Variáveis de ambiente
+
+Fonte da verdade: `src/**` (lidas em runtime) + `.env.example`. Copie o exemplo e ajuste:
+
 ```bash
 cp .env.example .env
 ```
-(Opcional: edite o `.env` com `nano .env` para alterar a porta padrão `3000` ou o modo de proteção dos botões se desejar)
-Passo 3: Inicie o container em segundo plano
-```bash
-docker compose up -d --build
-```
-Comandos úteis no dia a dia (Docker):
-Ver logs em tempo real: `docker compose logs -f`
-Status do container: `docker compose ps`
-Reiniciar container: `docker compose restart`
-Parar aplicação: `docker compose down`
-Atualizar código: `git pull && docker compose up -d --build`
----
-⚙️ Variáveis de Ambiente (`.env`)
-Variável	Padrão	Descrição
-`PORT`	`3000`	Porta HTTP onde a API e o Dashboard ficarão acessíveis
-`WEBHOOK_URL`	`http://localhost:8000/api/whatsapp/webhook`	URL global de fallback para disparo de webhooks
-`BUTTONS_MODE`	`smart_fallback`	Modo global padrão para envio de botões (`smart_fallback`, `dual`, `text_only` ou `button_only`)
-`BUTTONS_FALLBACK_TIMEOUT_MS`	`12000`	Tempo limite (em ms) para aguardar o 2º check (`DELIVERY_ACK`) antes de disparar o fallback em texto
----
-📑 Documentação dos Endpoints
-Visão Geral e Compatibilidade com EvolutionApiService
-Gestão de Grupos (fetchGroups, participantes e adição)
-Gerenciamento de Instâncias, Status Online e Proteção de Botões
-Envio de Mensagens, Mídias e Botões (Pix & 2FA)
-Contatos, Perfil e Verificação de Números
-Presença e Leitura (Typing, Recording, Read)
-Histórico e Download de Mídias
-Etiquetas / Labels (WhatsApp Business)
-Webhooks Multi-Sessão
----
-⚡ 1. Compatibilidade com `EvolutionApiService`
-Todas as funções presentes no arquivo `/var/srv/app/Services/EvolutionApiService.php` foram mapeadas e implementadas na API:
-Função no PHP (`EvolutionApiService`)	Endpoint HTTP da Evolution API	Suporte Baileys API
-`fetchGroups()`	`GET /group/fetchAllGroups/{instance}`	✅ Retorna id, subject, owner, creation, size
-`fetchGroupMembers($groupJid)`	`GET /group/participants/{instance}?groupJid=...`	✅ Retorna participantes, phoneNumber e admin
-`addGroupParticipant($jid, $parts)`	`POST /group/updateParticipant/{instance}`	✅ Adiciona/atualiza membros no grupo
-`startSession()`	`GET /instance/connect/{instance}`	✅ Conecta e retorna QR Code base64
-`checkSessionStatus()`	`GET /instance/connectionState/{instance}`	✅ Retorna open, qrcode ou close
-`createInstance()`	`POST /instance/create`	✅ Cria e inicializa a sessão
-`logoutSession()`	`DELETE /instance/logout/{instance}`	✅ Desconecta a sessão
-`deleteSession()` / `closeSession()`	`DELETE /instance/delete/{instance}`	✅ Remove credenciais e zera sessão
-`findWebhookConfig()`	`GET /webhook/find/{instance}`	✅ Retorna status e URL configurada
-`setWebhookConfig($payload)`	`POST /webhook/set/{instance}`	✅ Salva e ativa o webhook
-`sendMessage()` / `sendText()`	`POST /message/sendText/{instance}`	✅ Envia mensagem de texto com quotedId
-`sendButtons()`	`POST /message/sendButtons/{instance}`	✅ Envia botões (`copy`, `quick_reply`, `url`, `call`) com proteção
-`forwardMessage()`	`POST /message/forwardMessage/{instance}`	✅ Encaminha mensagem existente
-`sendListMessage()`	`POST /message/sendText/{instance}`	✅ Envia menu formatado com opções
-`sendContactVcard()`	`POST /message/sendContact/{instance}`	✅ Envia vCard formatado
-`sendPollMessage()`	`POST /message/sendPoll/{instance}`	✅ Envia enquete interativa nativa
-`sendImage()`	`POST /message/sendMedia/{instance}`	✅ Suporta URL ou Base64
-`sendFileBase64()` / `sendFileFromUrl()`	`POST /message/sendMedia/{instance}`	✅ Suporta arquivos e documentos
-`sendVoiceBase64()` / `sendAudio()`	`POST /message/sendWhatsAppAudio/{instance}`	✅ Envia áudio PTT (gravado na hora)
-`checkNumber($phone)`	`POST /chat/whatsappNumbers/{instance}`	✅ Valida se existe e resolve JID
-`sendLocation()`	`POST /message/sendLocation/{instance}`	✅ Envia localização geográfica
-`markAsRead()`	`POST /chat/markMessageAsRead/{instance}`	✅ Marca mensagem como lida
-`markUnread()` / `markChatUnread()`	`POST /chat/markChatUnread/{instance}`	✅ Marca conversa como não lida
-`reactMessage()`	`POST /message/reaction/{instance}`	✅ Reage com emoji
-`sendTyping()` / `sendRecording()`	`POST /chat/sendPresence/{instance}`	✅ Simula 'digitando' ou 'gravando'
-`findLabels()`	`GET /label/findLabels/{instance}`	✅ Lista etiquetas
-`handleLabel()`	`POST /label/handleLabel/{instance}`	✅ Adiciona/remove etiqueta do chat
-`fetchContacts()`	`POST /chat/findChats/{instance}`	✅ Lista contatos e últimas mensagens
-`findContacts($filters)`	`POST /chat/findContacts/{instance}`	✅ Consulta contatos por número ou nome (com equivalência de 9º dígito e sem duplicatas `@lid`)
-`updateContact($phone, $name)`	`POST /chat/updateContact/{instance}`	✅ Atualiza/define nome na agenda local da sessão
-`syncContacts()`	`POST /chat/syncContacts/{instance}`	✅ Força ressincronização de contatos e AppState
-`fetchHistory()`	`POST /chat/findMessages/{instance}`	✅ Retorna histórico paginado
-`getMediaBase64()`	`POST /chat/getBase64FromMediaMessage/{instance}`	✅ Retorna base64 da mídia
-`getProfilePicture()`	`POST /chat/fetchProfilePictureUrl/{instance}`	✅ Retorna URL da foto de perfil
-`setOnlineStatus($bool)`	`PUT /instance/update/{instance}`	✅ Atualiza `alwaysOnline` e `buttonSettings`
 
-> 📖 **Documentação Interativa RESTful:** Acesse `http://localhost:3000/docs` (ou `https://baileys.novo.quarkgps.com/docs`) para visualizar todos os endpoints, parâmetros, regras Baileys/Evolution e exemplos copiáveis em cURL, PHP e JS.
+**Obrigatoriedade:** em `NODE_ENV=production` são **efetivamente obrigatórias**
+`API_KEYS` (ou `API_KEY`) e recomenda-se `CORS_ORIGINS`. Em dev/teste a API funciona sem
+essas chaves. Todas as demais têm padrão seguro.
+
+### 3.1 Aplicação e ambiente
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `PORT` | não | `3000` | Porta HTTP do app e do painel. |
+| `NODE_ENV` | recomendado | `development` | `production` ativa auth fail-closed, CORS restritivo e log JSON; `test` desativa GC de uploads. |
+| `JSON_BODY_LIMIT` | não | `25mb` | Limite de corpo JSON/urlencoded (compatível com base64 da Evolution). |
+| `TRUST_PROXY` | não | vazio | `trust proxy` do Express para IP real (rate limit). `true`=1 hop, número=N hops, texto=sub-redes (ex.: `loopback`). |
+| `UPLOADS_DIR` | não | `./uploads` | Diretório de uploads temporários. |
+
+### 3.2 Autenticação e CORS
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `API_KEYS` | **sim (prod)** | vazio | API keys aceitas (CSV). Headers `x-api-key`, `apikey` ou `Authorization: Bearer`. |
+| `API_KEY` | alias | vazio | Alias legado (CSV) somado a `API_KEYS`. |
+| `CORS_ORIGINS` | **sim (prod)** | vazio | Origens exatas permitidas (CSV). Sem lista em produção: só same-origin; demais bloqueadas. |
+
+### 3.3 Webhooks
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `WEBHOOK_FALLBACK_ENABLED` | não | `false` | Ativa webhook de fallback para sessões **sem** webhook próprio. |
+| `WEBHOOK_FALLBACK_URL` | não | `http://localhost:8000/api/whatsapp/webhook` | URL do fallback. |
+| `WEBHOOK_URL` | não | vazio | Alias legado de fallback (usado se `WEBHOOK_FALLBACK_URL` vazio). |
+| `WEBHOOK_SECRET` | não | vazio | Secret global (vazio = sem assinatura). Sobrescrevível por sessão em `webhooks.json`. |
+| `WEBHOOK_SECRET_MODE` | não | `simple` | `simple` (secret literal) ou `hmac` (HMAC-SHA256 hex do corpo). |
+| `WEBHOOK_SECRET_HEADER` | não | `x-webhook-secret` | Header que carrega o secret/assinatura. |
+| `WEBHOOK_ALLOWED_HOSTS` | não | vazio | Hosts/IPs privados/loopback permitidos para webhooks (CSV, case-insensitive). Metadata de cloud é **sempre** bloqueada. |
+| `WEBHOOK_MAX_CONCURRENCY` | não | `8` | Envios simultâneos máximos. |
+| `WEBHOOK_MAX_QUEUE_SIZE` | não | `500` | Itens pendentes em memória; excedeu → descarte (`dropped`). |
+| `WEBHOOK_TIMEOUT_MS` | não | `10000` | Timeout por tentativa (AbortController). |
+| `WEBHOOK_MAX_RETRIES` | não | `3` | Tentativas extras (só erros transitórios). |
+| `WEBHOOK_RETRY_BASE_MS` | não | `1000` | Base do backoff exponencial + jitter (0–30%, teto 30s). |
+
+### 3.4 Segurança P0-2 (SSRF, upload, disco)
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `MEDIA_DOWNLOAD_MAX_BYTES` | não | `52428800` (50MB) | Tamanho máximo de mídia baixada por URL externa. |
+| `MEDIA_DOWNLOAD_TIMEOUT_MS` | não | `20000` | Timeout de download externo (modo estrito anti-SSRF). |
+| `UPLOAD_MAX_BYTES` | não | `52428800` (50MB) | Limite de arquivo no multer (acima → HTTP 413). |
+| `UPLOAD_ORPHAN_TTL_MS` | não | `3600000` (1h) | Idade mínima para o GC remover órfãos de `uploads/`. |
+
+### 3.5 Limites de borda e lotes (P2-1)
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `TYPING_DELAY_MIN_MS` / `TYPING_DELAY_MAX_MS` | não | `0` / `15000` | Faixa do `typingDelay`/`delay` de digitação. |
+| `PRESENCE_DURATION_MIN_MS` / `PRESENCE_DURATION_MAX_MS` | não | `0` / `15000` | Faixa de `duration` de presença. |
+| `DIRECTORY_SYNC_MAX_ITEMS` | não | `5000` | Lote máximo em `/directory/sync-crm` (acima → 400 `BATCH_TOO_LARGE`). |
+| `GROUP_PARTICIPANTS_MAX_ITEMS` | não | `1000` | Lote máximo de `participants` em grupos. |
+
+### 3.6 Rate limit, SSE e cache (P2-2)
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `RATE_LIMIT_AUTH_WINDOW_MS` / `RATE_LIMIT_AUTH_MAX` | não | `60000` / `30` | Janela e teto por IP para `sse-token`/auth. |
+| `RATE_LIMIT_SESSION_WINDOW_MS` / `RATE_LIMIT_SESSION_MAX` | não | `60000` / `30` | Criar/resetar/deletar sessão e logout. |
+| `RATE_LIMIT_BULK_WINDOW_MS` / `RATE_LIMIT_BULK_MAX` | não | `60000` / `120` | Envios/disparos em massa. |
+| `RATE_LIMIT_SYNC_WINDOW_MS` / `RATE_LIMIT_SYNC_MAX` | não | `60000` / `30` | `/directory/sync-crm`. |
+| `SSE_MAX_CLIENTS` | não | `50` | Conexões SSE simultâneas (excedeu → 429). |
+| `ONWHATSAPP_CACHE_TTL_MS` | não | `900000` (15min) | TTL do cache de `onWhatsApp`. |
+| `ONWHATSAPP_CACHE_MAX_ENTRIES` | não | `5000` | Teto de entradas (LRU) do mesmo cache. |
+
+### 3.7 Observabilidade, botões, boot e memória
+
+| Variável | Obrigatória | Padrão | Função |
+|---|---|---|---|
+| `LOG_LEVEL` | não | `info` | `debug`/`info`/`warn`/`error`/`silent` do logger estruturado. |
+| `LOG_FORMAT` | não | `json` em prod, `text` fora | `json` (linha única) ou `text`. |
+| `WA_LOG_LEVEL` | não | `error` | Nível do logger interno do Baileys. |
+| `GROUP_CACHE_MAX_ENTRIES` | não | `500` | Cap do cache de grupos por sessão (TTL 5min). |
+| `PUSHNAME_INDEX_MAX_ENTRIES` | não | `50000` | Cap do índice em memória `jid → pushName`. |
+| `BUTTONS_MODE` | não | `smart_fallback` | Modo global de botões: `smart_fallback`/`dual`/`text_only`/`button_only`. |
+| `BUTTONS_FALLBACK_TIMEOUT_MS` | não | `12000` | Espera pelo 2º check antes do fallback em texto. |
+| `BOOT_CONNECT_CONCURRENCY` | não | `2` (máx. 3) | Sessões conectadas em paralelo no boot. |
+| `BOOT_CONNECT_STAGGER_MS` | não | `750` | Intervalo entre lotes de auto-conexão. |
+| `RECONNECT_MAX_ATTEMPTS` | não | `8` | Tentativas de reconexão por sessão antes de desistir. |
+
+> Tabela completa e comentada em [`.env.example`](.env.example).
+
 ---
-👥 2. Gestão de Grupos
-A. Listar Grupos em que a Instância Participa (`fetchGroups`)
-Endpoint Evolution: `GET /group/fetchAllGroups/:instance?getParticipants=false`
-Endpoint Nativo Baileys: `GET /api/:sessionId/groups`
-```bash
-curl -X GET "http://localhost:3000/group/fetchAllGroups/minha_instancia?getParticipants=false"
-```
-B. Listar Membros do Grupo (`fetchGroupMembers`)
-Endpoint Evolution: `GET /group/participants/:instance?groupJid=120363406397022141@g.us`
-Endpoint Nativo Baileys: `GET /api/:sessionId/groups/:groupJid/participants`
-```bash
-curl -X GET "http://localhost:3000/group/participants/minha_instancia?groupJid=556185990051-1487599073@g.us"
-```
-C. Adicionar/Remover Membros do Grupo (`addGroupParticipant`)
-Endpoint Evolution: `POST /group/updateParticipant/:instance`
-Endpoint Nativo Baileys: `POST /api/:sessionId/groups/:groupJid/participants`
-```bash
-curl -X POST "http://localhost:3000/group/updateParticipant/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "groupJid": "556185990051-1487599073@g.us",
-    "action": "add",
-    "participants": ["5561999999999"]
-  }'
-```
-(Opções de action: `add`, `remove`, `promote`, `demote`)
+
+## 4. Segurança implementada
+
+- **Validação de `sessionId`/`instance`** (`utils/sessionId.js`): regex
+  `^[a-zA-Z0-9_-]{1,64}$`. Defesa em **três camadas** — guard de URL no agregador
+  (`http/sessionUrlGuard.js`), validação no handler (`http/middlewares.js`) e no domínio
+  (SQLite, labels, contenção de caminho via `resolveInsideBase`). Identificador inválido →
+  HTTP 400 sem stacktrace e sem tocar no filesystem (bloqueia path traversal/`%2e`).
+- **Auth fail-closed em produção** (`apiKeyAuth.js`): sem `API_KEYS`/`API_KEY` em
+  `NODE_ENV=production`, as rotas de API respondem **HTTP 503** e o boot loga erro crítico.
+  Comparação de chave em tempo constante (`timingSafeEqual`).
+- **Token SSE** (`http/sseTokens.js` + `routes/sse.js`): `POST /api/sse-token` emite token
+  de 32 bytes, **uso único**, TTL 60s. O stream aceita header de API key **ou**
+  `?sseToken=`; a API key permanente **nunca** é aceita na query.
+- **Anti-SSRF** (`utils/ssrf.js`): só `http(s)`, DNS resolvido e **todos** os IPs validados
+  (IPv4/IPv6/IPv4-mapped). Metadata de cloud sempre bloqueada; loopback/privados liberados
+  em webhooks só via `WEBHOOK_ALLOWED_HOSTS`. Downloads externos com redirects manuais
+  revalidados (até 3), timeout e limite de tamanho.
+- **Helmet** (`http/securityHeaders.js`): CSP completa só em HTML (`/docs`, painel), sem
+  quebrar EventSource/API JSON; `nosniff`, `x-powered-by` removido.
+- **Rate limit** (`http/rateLimit.js`, `express-rate-limit`): presets `auth`/`session`/
+  `bulk`/`sync` por IP (respeitando `TRUST_PROXY`). Excedeu → **HTTP 429** com
+  `Retry-After` e `code: RATE_LIMITED`.
+- **Limites de payload** (`app.js` + `http/uploads.js`): JSON/urlencoded `JSON_BODY_LIMIT`
+  (`25mb`); multer `UPLOAD_MAX_BYTES` (413 acima). Upload só ocorre após sessão válida.
+- **GC de `uploads/`** (`utils/uploadCleanup.js`): cleanup por requisição + varredura
+  periódica de órfãos (`UPLOAD_ORPHAN_TTL_MS`), desativado em `NODE_ENV=test`.
+- **CORS** (`http/cors.js`): allowlist de origens exatas; sem `Origin` sempre aceito;
+  produção sem allowlist bloqueia cross-origin e antecipa aviso no boot.
+- **Sem vazamento de secrets:** listagens nunca serializam `secret` de webhook; logs
+  redigem campos sensíveis; métricas não incluem JIDs/chaves.
+
 ---
-📱 3. Instâncias e Sessões
-Conectar / Obter QR Code: `GET /instance/connect/:instance` ou `GET /api/:sessionId/qr`
-Verificar Estado da Conexão: `GET /instance/connectionState/:instance` ou `GET /api/:sessionId/status`
-Listar Todas as Instâncias: `GET /instance/fetchInstances` ou `GET /api/sessions`
-Desconectar Instância: `DELETE /instance/logout/:instance` ou `POST /api/:sessionId/logout`
-Excluir Instância (Reset Total): `DELETE /instance/delete/:instance` ou `DELETE /api/:sessionId/session`
-Consultar status online: `GET /api/:sessionId/online-status`
-Configurar status online: `PUT /api/:sessionId/online-status` com `{"showOnline": true}` ou `{"showOnline": false}`
-Consultar proteção de botões: `GET /api/:sessionId/button-settings`
-Configurar proteção de botões: `PUT /api/:sessionId/button-settings` com `{"mode": "smart_fallback", "fallbackTimeoutMs": 12000}`
-Por padrão, cada sessão não aparece como online (`showOnline: false`) e utiliza o modo `smart_fallback` para botões interativos. Ambas as preferências são salvas em `session_settings.json` e reaplicadas automaticamente ao reiniciar o servidor.
+
+## 5. Estabilidade e observabilidade
+
+- **SQLite WAL** (`utils/sqlite.js`): `journal_mode=WAL`, `synchronous=NORMAL`,
+  `busy_timeout=5000` e **checkpoint** (`wal_checkpoint(TRUNCATE)`) + `close()` no
+  encerramento (auth de cada sessão e diretório global).
+- **Graceful shutdown** (`http/shutdown.js`): em `SIGINT`/`SIGTERM` (idempotente) para o
+  GC/sweeps e a fila de webhooks, encerra SSE, `server.close()`, fecha sockets Baileys sem
+  reconectar, faz checkpoint+close dos SQLite e, se estourar ~10s, força `exit(1)`.
+  Combinado ao `kill_timeout: 15000` do PM2, **sem SIGKILL prematuro**.
+- **Fila de webhooks** (`whatsapp/webhookQueue*.js`, P1-2): concorrência limitada, timeout
+  por tentativa (`AbortController`), retry com **backoff exponencial + jitter** apenas para
+  erros transitórios, fila limitada (descarte contabilizado) e métricas por sessão.
+- **`GET /health`** (público): liveness com `uptimeSec`/`timestamp`; **503
+  `shutting_down`** durante o desligamento.
+- **`GET /api/metrics`** (autenticado): uptime, `pid`, versão Node, memória, sessões por
+  estado (sem identificadores), SSE ativos, métricas de webhooks e status de uploads.
+- **Logs estruturados** (`utils/logger.js`): `LOG_LEVEL`/`LOG_FORMAT`, com `redact`
+  automático de `secret`/`apikey`/`authorization`/`token`/`password`; correlação via
+  `X-Request-Id` por requisição.
+- **Caches limitados** (`utils/memoryCache.js`): LRU + TTL por entrada para ACKs, ACKs
+  pendentes, cache de grupos e receipts de status; sweep único (`unref`) parado no shutdown.
+
 ---
-💬 4. Envio de Mensagens e Mídias
-A. Envio de Texto
+
+## 6. Execução local
+
+Pré-requisitos: **Node.js 20 LTS** e toolchain de build (para `better-sqlite3`).
+
 ```bash
-curl -X POST "http://localhost:3000/message/sendText/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "text": "Olá! Segue sua mensagem."
-  }'
+# 1) Dependências
+npm ci            # ou: npm install
+
+# 2) Ambiente local
+cp .env.example .env
+# edite .env (em dev pode deixar API_KEYS vazio)
+
+# 3) Rodar com reload automático
+npm run dev       # node --watch src/server.js
+
+# 4) Ou modo produção local
+npm start
 ```
-B. Envio de Botões Interativos e Proteção Anti-Bloqueio (Pix & 2FA)
-Você pode enviar botões usando:
-Rota Completa (Nativa): `POST /api/:sessionId/messages/buttons`
-Rota Simplificada (Atalho Pix/2FA): `POST /api/:sessionId/messages/copy`
-Rota Compatível Evolution: `POST /message/sendButtons/:instance`
-Tipos de botões suportados no array `buttons`:
-Tipo (`type`)	Campos adicionais	Ação no WhatsApp
-`copy`	`code`	Copia o código Pix Copia e Cola ou senha 2FA para a área de transferência (`cta_copy`)
-`quick_reply`	`id` (opcional)	Envia uma resposta rápida de volta ao chat/webhook
-`url`	`url`	Abre um link externo no navegador (`cta_url`)
-`call`	`phone`	Inicia uma chamada telefônica para o número indicado (`cta_call`)
-🛡️ Modos de Proteção Anti-Bloqueio (`protectionMode`):
-Para evitar que atualizações silenciosas da Meta impeçam o cliente de receber códigos críticos (Pix ou 2FA), a API oferece 4 modos de operação (configuráveis por sessão no painel ou individualmente por requisição):
-`smart_fallback` (Padrão recomendado): Envia a mensagem com o botão interativo e monitora os eventos `messages.update` e `message-receipt.update`. Se o aparelho de destino não confirmar o 2º check (`status >= 3`) dentro de `fallbackTimeoutMs` (padrão `12000` ms), a API envia automaticamente o texto principal seguido de um balão isolado apenas com o código puro.
-`dual` (Dupla garantia): Envia o card com o botão interativo e, 600ms depois, envia o código puro isolado em um segundo balão. Ideal para clientes que usam versões antigas do WhatsApp Web.
-`text_only` (Kill-Switch / Contingência imediata): Ignora o envio de `interactiveMessage` e dispara diretamente a mensagem em texto formatado + um balão separado contendo apenas o código Pix/2FA puro (fácil de copiar com um toque). Permite contornar bloqueios globais da Meta imediatamente pelo painel sem alterar o código do seu ERP/sistema.
-`button_only`: Envia exclusivamente o botão nativo, sem disparar mensagens secundárias.
-Exemplo 1: Envio de Pix Copia e Cola ou 2FA (Rota Completa)
-```bash
-curl -X POST "http://localhost:3000/api/minha_instancia/messages/buttons" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "title": "Código de Verificação (2FA)",
-    "body": "Seu código de acesso descartável é *849201*.\nToque no botão abaixo para copiar:",
-    "footer": "Quark GPS • Expira em 5 minutos",
-    "protectionMode": "smart_fallback",
-    "fallbackTimeoutMs": 12000,
-    "buttons": [
-      {
-        "type": "copy",
-        "text": "Copiar Código 2FA",
-        "code": "849201"
-      }
-    ]
-  }'
-```
-Exemplo 2: Rota de Atalho Dedicada para Pix / 2FA (`/messages/copy`)
-```bash
-curl -X POST "http://localhost:3000/api/minha_instancia/messages/copy" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "title": "Fatura em Aberto • Pix",
-    "body": "Utilize o botão abaixo para copiar o código Pix Copia e Cola:",
-    "footer": "Pagamento com baixa automática",
-    "buttonText": "Copiar Chave Pix",
-    "code": "00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-426655440000"
-  }'
-```
-Exemplo 3: Múltiplos Botões Combinados (`quick_reply`, `url` e `copy`)
-```bash
-curl -X POST "http://localhost:3000/api/minha_instancia/messages/buttons" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "title": "Atendimento",
-    "body": "Escolha uma opção ou copie o código.",
-    "footer": "Quark GPS",
-    "buttons": [
-      {
-        "type": "quick_reply",
-        "text": "Falar com atendente",
-        "id": "falar_atendente"
-      },
-      {
-        "type": "url",
-        "text": "Abrir portal",
-        "url": "https://example.com"
-      },
-      {
-        "type": "copy",
-        "text": "Copiar código",
-        "code": "554499"
-      }
-    ]
-  }'
-```
-C. Envio de Áudio PTT (Gravado na hora)
-```bash
-curl -X POST "http://localhost:3000/message/sendWhatsAppAudio/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "audio": "data:audio/ogg;base64,GkXfo59ChoEBQveBAULygQRC..."
-  }'
-```
-D. Envio de Imagem ou Documento com Legenda
-```bash
-curl -X POST "http://localhost:3000/message/sendMedia/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "mediatype": "document",
-    "media": "https://meudominio.com/contrato.pdf",
-    "fileName": "Contrato.pdf",
-    "caption": "Seu contrato em anexo."
-  }'
-```
-E. Envio de Enquete Nativa (`sendPollMessage`)
-```bash
-curl -X POST "http://localhost:3000/message/sendPoll/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "name": "Qual o melhor dia para a visita?",
-    "values": ["Segunda-feira", "Quarta-feira", "Sexta-feira"],
-    "selectableCount": 1
-  }'
-```
+
+- API: `http://localhost:3000/api` · Painel: `http://localhost:3000/` ·
+  Documentação interativa: `http://localhost:3000/docs`.
+- Conexão de sessão: `POST /api/:sessionId/start` e leia o QR via `GET /api/:sessionId/qr`
+  (ou pelo painel).
+- Em `NODE_ENV=production` **sempre** configure `API_KEYS` e `CORS_ORIGINS`.
+
 ---
-🔍 5. Contatos, Perfil e Verificação
-Verificar Número no WhatsApp (`checkNumber`)
+
+## 7. Produção com PM2
+
 ```bash
-curl -X POST "http://localhost:3000/chat/whatsappNumbers/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "numbers": ["556191748140", "5511999999999"]
-  }'
+npm ci --omit=dev
+cp .env.example .env      # defina API_KEYS e CORS_ORIGINS (NÃO versione)
+npm run check && npm run check:cycles
+pm2 start ecosystem.config.js
+pm2 save
+pm2 startup               # habilita no boot (siga a instrução exibida)
 ```
-Buscar Foto de Perfil e Status (`getProfilePicture`)
-Endpoint Evolution: `POST /chat/fetchProfilePictureUrl/:instance`
-Endpoint Nativo Completo: `GET /api/:sessionId/profile/:phone`
+
+`ecosystem.config.js`: instância única (`instances: 1` — o estado é em memória),
+`autorestart: true`, `max_memory_restart: '1G'`, `kill_timeout: 15000`
+(`NODE_ENV=production`, `PORT=3000`).
+
 ```bash
-curl -X POST "http://localhost:3000/chat/fetchProfilePictureUrl/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{ "number": "556191748140" }'
+pm2 status
+pm2 logs baileys-api
+pm2 restart baileys-api    # shutdown gracioso; nunca use kill -9
+curl -fsS http://127.0.0.1:3000/health
 ```
+
+> Fluxo completo de **deploy, restart, rollback, troubleshooting e backup**:
+> [`docs/OPERACAO_SERVIDOR.md`](docs/OPERACAO_SERVIDOR.md).
+
 ---
-⏳ 6. Presença e Leitura
-Simular Digitando ou Gravando Áudio:
+
+## 8. Docker
+
 ```bash
-curl -X POST "http://localhost:3000/chat/sendPresence/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "presence": "composing",
-    "delay": 3000
-  }'
+cp .env.example .env
+docker compose up -d --build
+docker compose logs -f
 ```
-Marcar Mensagem como Lida (Blue Ticks):
-```bash
-curl -X POST "http://localhost:3000/chat/markMessageAsRead/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "readMessages": [
-      { "remoteJid": "556191748140@s.whatsapp.net", "id": "3EB047DDFA672AD9CBBADF" }
-    ]
-  }'
-```
+
+- Base `node:20-bullseye-slim`, `npm install --omit=dev`, `EXPOSE 3000`,
+  `CMD ["npm", "start"]`.
+- O `.dockerignore` exclui: `node_modules/`, `npm-debug.log*`, `*.log`, `.git/`,
+  `.gitignore`, `.env`/`.env.*` (exceto `.env.example`), `*.bak*`/`*.orig`/`*.rej`, bancos e
+  sessões Baileys (`*.db*`, `auth_info_baileys_*`, `sessions/`, `baileys_store.json`),
+  estado de runtime (`session_settings.json`, `webhooks.json`, `global_directory.db`,
+  `labels_*.json`, `label_assocs_*.json`, `uploads/`), `coverage/` e `.DS_Store` — o estado
+  persistido deve ir por **volume**, nunca para a imagem.
+- Monte `uploads/` e os arquivos de estado em volumes para sobreviver a recriações do
+  container.
+
 ---
-🗂️ 7. Histórico e Download de Mídias
-Consultar Histórico de Mensagens (`fetchHistory`)
-```bash
-curl -X POST "http://localhost:3000/chat/findMessages/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "where": {
-      "key": { "remoteJid": "556191748140@s.whatsapp.net" }
-    },
-    "options": { "offset": 20 }
-  }'
-```
-Baixar Mídia de uma Mensagem em Base64 (`getMediaBase64`)
-Endpoint Evolution: `POST /chat/getBase64FromMediaMessage/:instance`
-Endpoint Nativo Baileys: `GET /api/:sessionId/messages/download-media/:messageId`
-```bash
-curl -X POST "http://localhost:3000/chat/getBase64FromMediaMessage/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "message": {
-      "key": { "id": "3EB047DDFA672AD9CBBADF" }
-    }
-  }'
-```
+
+## 9. Testes e qualidade
+
+| Comando | O que faz |
+|---|---|
+| `npm test` | Suíte completa (`node --test tests/*.test.js`): contrato, módulos, smoke HTTP, segurança P0-1/2/3, estabilidade P1, webhooks, observabilidade P1-3, robustez, validação P2-1, segurança/cache P2-2, integração P2-3. |
+| `npm run test:contract` | Snapshot de contrato: **73 rotas nativas + 41 Evolution + 42 exports** de `whatsapp`. |
+| `npm run test:snapshot` | Regenera o snapshot (`UPDATE_SNAPSHOT=1`) — só quando o contrato muda **de propósito**. |
+| `npm run check` | `node --check` em todos os `.js` de `src/` e `tests/`. |
+| `npm run check:cycles` | Detector de dependências circulares (`scripts/check-cycles.js`). |
+| `npm run ci` | `check` → `check:cycles` → `test:contract` → `test`. |
+
+**CI** (`.github/workflows/ci.yml`): roda em **Node 20** (`ubuntu-latest`) com
+`NODE_ENV=test`, `LOG_LEVEL=silent`, `npm ci` e os passos acima, sem segredos nem dados
+de produção. Todos os testes usam SQLite em memória e diretórios temporários.
+
+> Regra do repositório: **antes de concluir qualquer fase**, execute `/validar-fase`
+> (ou `npm run test:contract` + `node --check`).
+
 ---
-🏷️ 8. Etiquetas / Labels (WhatsApp Business)
-Listar Etiquetas (`findLabels`): `GET /label/findLabels/:instance` ou `GET /api/:sessionId/labels`
-Criar Nova Etiqueta: `POST /api/:sessionId/labels/create` com `{"name": "Cliente VIP", "color": 5}`
-Excluir Etiqueta: `DELETE /api/:sessionId/labels/:labelId`
-Vincular/Remover Etiqueta do Chat (`handleLabel`):
-```bash
-curl -X POST "http://localhost:3000/label/handleLabel/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "number": "556191748140",
-    "labelId": "1",
-    "action": "add"
-  }'
-```
+
+## 10. Referência rápida de endpoints
+
+Documentação interativa completa em **`/docs`**. Abaixo, os grupos principais.
+
+### API nativa (`/api/:sessionId/...`)
+
+| Grupo | Exemplos |
+|---|---|
+| Sessões | `GET /api/sessions` · `POST /:sessionId/start` · `GET /:sessionId/status` · `GET /:sessionId/qr` · `POST /:sessionId/logout` · `DELETE /:sessionId/session` |
+| Webhook/settings | `GET/POST/DELETE /:sessionId/webhook` · `GET/PUT /:sessionId/online-status` · `GET/PUT /:sessionId/button-settings` |
+| Mensagens | `POST /:sessionId/messages/text` · `.../media` · `.../location` · `.../poll` · `.../contact` · `.../react` · `.../read` · `POST /:sessionId/messages/buttons` · `.../messages/copy` · `GET /:sessionId/messages/download-media/:messageId` |
+| Presença | `POST /:sessionId/presence` |
+| Chats/contatos | `GET /:sessionId/chats` · `POST /:sessionId/chats/mark-unread` · `.../chats/fetch-history` · `GET /:sessionId/contacts` · `POST /:sessionId/contacts/update` · `.../contacts/sync` · `.../contacts/save-device` |
+| Perfil/número | `GET /:sessionId/check-number` · `GET /:sessionId/profile/:phone` |
+| Grupos | `GET /:sessionId/groups` · `GET /:sessionId/groups/:groupJid` · `GET/POST /:sessionId/groups/:groupJid/participants` · `POST /:sessionId/groups/create` |
+| Etiquetas | `GET /:sessionId/labels` · `POST /:sessionId/labels/create` · `DELETE /:sessionId/labels/:labelId` · `.../labels/chat/add` · `.../chat/remove` · `.../message/add` · `.../message/remove` |
+| Catálogo | `POST /:sessionId/catalog` · `.../collections` · `.../product-create|update|delete` |
+| Status/stories | `POST /:sessionId/status/text|media|send|delete` · `DELETE /:sessionId/status/:messageId` · `GET /:sessionId/status/list` · `POST /:sessionId/status/read|react` · `GET/PUT/POST /:sessionId/status/privacy` · `POST/GET/PUT /:sessionId/profile/status` |
+| Diretório global | `GET /api/directory/stats` · `GET /api/directory/resolve/:query` · `POST /api/directory/sync-crm` |
+| SSE | `POST /api/sse-token` · `GET /api/atendimento-events/stream` · `POST /api/atendimento-events/emit` |
+| Observabilidade | `GET /health` (público) · `GET /api/metrics` (autenticado) |
+
+### Compatibilidade Evolution API v2 (`/:instance` — com ou sem `/api`)
+
+| Grupo | Endpoints |
+|---|---|
+| Instância | `GET /instance/fetchInstances` · `POST /instance/create` · `GET /instance/connect/:instance` · `GET /instance/connectionState/:instance` · `DELETE /instance/logout/:instance` · `DELETE /instance/delete/:instance` · `PUT /instance/update/:instance` |
+| Webhook | `GET /webhook/find/:instance` · `POST /webhook/set/:instance` |
+| Mensagens | `POST /message/sendText|sendMedia|sendWhatsAppAudio|sendLocation|sendContact|sendPoll|reaction|forwardMessage|forwardMessages|sendButtons|sendStatus/:instance` |
+| Chats | `POST /chat/whatsappNumbers|sendPresence|markMessageAsRead|markChatUnread|findChats|findContacts|updateContact|syncContacts|fetchHistoryOnDemand|saveContactOnDevice|findMessages|getBase64FromMediaMessage|fetchProfilePictureUrl|updateProfileStatus|fetchProfileStatus/:instance` · `GET /chat/findContacts/:instance` |
+| Grupos | `GET /group/fetchAllGroups/:instance` · `GET /group/participants/:instance` · `POST /group/updateParticipant/:instance` |
+| Etiquetas | `GET /label/findLabels/:instance` · `POST /label/handleLabel/:instance` |
+
 ---
-🔔 9. Webhooks Multi-Sessão
-Cada sessão pode enviar eventos para o seu sistema em tempo real.
-Configurar Webhook: `POST /webhook/set/:instance` ou `POST /api/:sessionId/webhook`
-```bash
-curl -X POST "http://localhost:3000/webhook/set/minha_instancia" \
-  -H "Content-Type: application/json" \
-  -d '{ "url": "https://meudominio.com/api/webhook" }'
-```
-Eventos disparados:
-`messages.upsert`: Novas mensagens recebidas ou enviadas (incluindo respostas de botões `quick_reply`).
-`messages.update`: Edições e atualizações de status de entrega (`status: 3` = entregue / 2 checks, `status: 4` = lida).
-`message-receipt.update`: Confirmação detalhada de recebimento e leitura pelo aparelho.
-`connection.update`: Atualização do estado do WebSocket e geração de QR Code.
+
+## 11. Operação do servidor
+
+- **Runbook operacional** (inventário sanitizado, deploy/restart/rollback,
+  troubleshooting, backup): [`docs/OPERACAO_SERVIDOR.md`](docs/OPERACAO_SERVIDOR.md).
+- **Mapa técnico do sistema** (por arquivo, dependências e fases): 
+  [`docs/ai/SYSTEM_MAP.md`](docs/ai/SYSTEM_MAP.md).
+- **Documentação interativa** em runtime: `GET /docs`.

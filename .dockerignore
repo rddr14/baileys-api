@@ -27,6 +27,7 @@ session_settings.json
 webhooks.json
 global_directory.db
 labels_*.json
+label_assocs_*.json
 uploads/
 
 # Artefatos de build/teste
