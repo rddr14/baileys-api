@@ -160,9 +160,26 @@ async function sendWhatsAppAudio(socket, jid, buffer, { options = {}, typing = 0
     }, options);
 }
 
-/** Monta o vCard 3.0 de um contato (nome + telefone apenas dígitos). */
+/**
+ * Sanitiza um nome de contato para uso em uma única propriedade vCard.
+ *
+ * Substitui quebras de linha (`\r\n`, `\r`, `\n`) e caracteres de controle por
+ * espaço, colapsa espaços múltiplos e faz `trim`. Isso impede que um nome como
+ * `"Maria\nTEL:..."` injete propriedades vCard (`TEL:`, `NOTE:`, `EMAIL:`, etc.).
+ */
+function sanitizeVCardName(value) {
+    return String(value ?? '')
+        // Control chars C0/C1 (mantém apenas espaços normais fora desta faixa).
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/** Monta o vCard 3.0 de um contato (nome sanitizado + telefone apenas dígitos). */
 function buildVCard(fullName, cleanPhone) {
-    return `BEGIN:VCARD\nVERSION:3.0\nFN:${fullName}\nTEL;type=CELL;type=VOICE;waid=${cleanPhone}:+${cleanPhone}\nEND:VCARD`;
+    const digits = String(cleanPhone ?? '').replace(/[^0-9]/g, '');
+    const name = sanitizeVCardName(fullName) || digits;
+    return `BEGIN:VCARD\nVERSION:3.0\nFN:${name}\nTEL;type=CELL;type=VOICE;waid=${digits}:+${digits}\nEND:VCARD`;
 }
 
 async function sendLocation(socket, jid, { latitude, longitude, name, address }, { options = {} } = {}) {
@@ -185,11 +202,17 @@ async function sendContact(socket, jid, contacts, {
     defaultDisplayName = 'Contato'
 } = {}) {
     const list = Array.isArray(contacts) ? contacts : [contacts];
+    // Contratos: nativa exige `contactName`; Evolution usa `defaultDisplayName`
+    // ('Contato') quando o contato não traz `name`/`fullName`. Mantemos o
+    // fallback histórico (não cair para o telefone) — apenas sanitizado.
+    const first = list[0] && typeof list[0] === 'object' ? list[0] : {};
     const cards = list.map((c) => {
-        const cleanPhone = String(c.phone ?? c.phoneNumber ?? c.wuid ?? '').replace(/[^0-9]/g, '');
-        return { vcard: buildVCard(c.name || c.fullName || cleanPhone, cleanPhone) };
+        const item = c && typeof c === 'object' ? c : {};
+        const cleanPhone = String(item.phone ?? item.phoneNumber ?? item.wuid ?? '').replace(/[^0-9]/g, '');
+        return { vcard: buildVCard(item.name || item.fullName || cleanPhone, cleanPhone) };
     });
-    const displayName = list[0]?.name || list[0]?.fullName || defaultDisplayName;
+    const displayName = sanitizeVCardName(first.name || first.fullName)
+        || defaultDisplayName;
     return socket.sendMessage(jid, {
         contacts: { displayName, contacts: cards }
     }, options);
@@ -229,6 +252,7 @@ module.exports = {
     resolveQuoted,
     extractMediaInput,
     buildMediaPayload,
+    sanitizeVCardName,
     buildVCard,
     sendText,
     sendMedia,

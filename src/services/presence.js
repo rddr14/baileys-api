@@ -15,20 +15,33 @@
  */
 
 /**
+ * True quando o socket expõe `sendPresenceUpdate` (guarda defensiva para
+ * socket nulo/desconectado e mocks parciais).
+ */
+function canSendPresence(socket) {
+    return Boolean(socket) && typeof socket.sendPresenceUpdate === 'function';
+}
+
+/**
  * Envia a presença inicial (`composing`, `recording`, ...) para `jid`.
+ * Socket ausente/inválido não lança `TypeError` (retorna sem efeito).
  * @returns {Promise<void>}
  */
 async function sendPresence(socket, jid, action) {
+    if (!canSendPresence(socket)) return;
     await socket.sendPresenceUpdate(action, jid);
 }
 
 /**
  * Agenda o "paused" assíncrono após `durationMs`.
  * Retorna uma função `cancel` idempotente (útil em testes/shutdown).
+ * Sem socket válido, não agenda timer e devolve um `cancel` no-op.
  */
 function schedulePause(socket, jid, durationMs, { onError } = {}) {
+    if (!canSendPresence(socket)) return () => {};
     const timer = setTimeout(async () => {
         try {
+            if (!canSendPresence(socket)) return;
             await socket.sendPresenceUpdate('paused', jid);
         } catch (err) {
             if (typeof onError === 'function') onError(err);
@@ -41,13 +54,17 @@ function schedulePause(socket, jid, durationMs, { onError } = {}) {
 
 /**
  * Aguarda `durationMs` e envia `paused` na mesma execução (modo síncrono).
+ * Socket ausente/inválido retorna imediatamente, sem aguardar nem lançar.
  */
 async function pauseWithDelay(socket, jid, durationMs) {
+    if (!canSendPresence(socket)) return;
     await new Promise((resolve) => setTimeout(resolve, durationMs));
+    if (!canSendPresence(socket)) return;
     await socket.sendPresenceUpdate('paused', jid).catch(() => {});
 }
 
 module.exports = {
+    canSendPresence,
     sendPresence,
     schedulePause,
     pauseWithDelay
