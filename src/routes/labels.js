@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { ValidationCollector, toPhoneJid, toSafeString } = require('../http/validation');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -103,10 +104,16 @@ router.delete('/:sessionId/labels/:labelId', validateSessionParam, requireConnec
 
 router.post('/:sessionId/labels/chat/add', validateSessionParam, requireConnection, async (req, res) => {
     try {
-        const { number, labelId } = req.body;
-        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const { number, labelId } = req.body || {};
+        // P2-1: destinatário e labelId normalizados (sem `.includes` em null/objeto).
+        const v = new ValidationCollector('Parâmetros "number" e "labelId" são obrigatórios.');
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Parâmetros "number" e "labelId" são obrigatórios.'));
+        const safeLabelId = toSafeString(labelId);
+        if (!safeLabelId) v.details.push({ field: 'labelId', message: 'Parâmetro "labelId" é obrigatório.' });
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(req.params.sessionId);
-        await sock.addChatLabel(jid, String(labelId));
+        await sock.addChatLabel(jid, safeLabelId);
         res.json({ success: true });
     } catch (error) {
         console.error('Erro ao adicionar label:', error);
@@ -116,10 +123,16 @@ router.post('/:sessionId/labels/chat/add', validateSessionParam, requireConnecti
 
 router.post('/:sessionId/labels/chat/remove', validateSessionParam, requireConnection, async (req, res) => {
     try {
-        const { number, labelId } = req.body;
-        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const { number, labelId } = req.body || {};
+        // P2-1: destinatário e labelId normalizados (sem `.includes` em null/objeto).
+        const v = new ValidationCollector('Parâmetros "number" e "labelId" são obrigatórios.');
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Parâmetros "number" e "labelId" são obrigatórios.'));
+        const safeLabelId = toSafeString(labelId);
+        if (!safeLabelId) v.details.push({ field: 'labelId', message: 'Parâmetro "labelId" é obrigatório.' });
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(req.params.sessionId);
-        await sock.removeChatLabel(jid, String(labelId));
+        await sock.removeChatLabel(jid, safeLabelId);
         res.json({ success: true });
     } catch (error) {
         console.error('Erro ao remover label:', error);
@@ -129,10 +142,18 @@ router.post('/:sessionId/labels/chat/remove', validateSessionParam, requireConne
 
 router.post('/:sessionId/labels/message/add', validateSessionParam, requireConnection, async (req, res) => {
     try {
-        const { number, messageId, labelId } = req.body;
-        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const { number, messageId, labelId } = req.body || {};
+        // P2-1: destinatário/messageId/labelId normalizados antes de chamar o socket.
+        const v = new ValidationCollector('Parâmetros "number", "messageId" e "labelId" são obrigatórios.');
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Parâmetros "number", "messageId" e "labelId" são obrigatórios.'));
+        const safeMessageId = toSafeString(messageId);
+        if (!safeMessageId) v.details.push({ field: 'messageId', message: 'Parâmetro "messageId" é obrigatório.' });
+        const safeLabelId = toSafeString(labelId);
+        if (!safeLabelId) v.details.push({ field: 'labelId', message: 'Parâmetro "labelId" é obrigatório.' });
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(req.params.sessionId);
-        await sock.addMessageLabel(jid, messageId, String(labelId));
+        await sock.addMessageLabel(jid, safeMessageId, safeLabelId);
         res.json({ success: true });
     } catch (error) {
         res.status(500).json({ error: 'Falha ao adicionar etiqueta na mensagem.' });
@@ -141,10 +162,18 @@ router.post('/:sessionId/labels/message/add', validateSessionParam, requireConne
 
 router.post('/:sessionId/labels/message/remove', validateSessionParam, requireConnection, async (req, res) => {
     try {
-        const { number, messageId, labelId } = req.body;
-        const jid = number.includes('@s.whatsapp.net') ? number : `${number}@s.whatsapp.net`;
+        const { number, messageId, labelId } = req.body || {};
+        // P2-1: destinatário/messageId/labelId normalizados antes de chamar o socket.
+        const v = new ValidationCollector('Parâmetros "number", "messageId" e "labelId" são obrigatórios.');
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Parâmetros "number", "messageId" e "labelId" são obrigatórios.'));
+        const safeMessageId = toSafeString(messageId);
+        if (!safeMessageId) v.details.push({ field: 'messageId', message: 'Parâmetro "messageId" é obrigatório.' });
+        const safeLabelId = toSafeString(labelId);
+        if (!safeLabelId) v.details.push({ field: 'labelId', message: 'Parâmetro "labelId" é obrigatório.' });
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(req.params.sessionId);
-        await sock.removeMessageLabel(jid, messageId, String(labelId));
+        await sock.removeMessageLabel(jid, safeMessageId, safeLabelId);
         res.json({ success: true });
     } catch (error) {
         console.error('Erro ao remover label de mensagem:', error);

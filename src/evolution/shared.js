@@ -3,6 +3,8 @@ const { createRequireConnection } = require('../http/middlewares');
 const { resolveJid: resolveJidHelper } = require('../http/jid');
 const { resolveQuotedOption: resolveQuotedOptionHelper } = require('../http/messagePreview');
 const { assertValidSessionId, isValidSessionId } = require('../utils/sessionId');
+const { sendInvalid } = require('../http/validation');
+const { delayLimits } = require('../http/validationLimits');
 
 // Helpers compartilhados pelos sub-routers de src/evolution/*.
 // Parametrizados para o contrato Evolution (param `instance`, resolveJid com fallback).
@@ -34,6 +36,7 @@ function assertValidInstanceName(instanceName) {
 }
 
 async function resolveJid(sock, number) {
+    if (typeof number !== 'string' && typeof number !== 'number') return null;
     return resolveJidHelper(sock, number, { strict: false });
 }
 
@@ -47,6 +50,8 @@ module.exports = {
     validateInstanceParam,
     assertValidInstanceName,
     INVALID_INSTANCE_MESSAGE,
+    sendInvalid,
+    delayLimits,
     resolveJid,
     resolveQuotedOption
 };

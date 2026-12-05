@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
+const { ValidationCollector, toSafeString } = require('../http/validation');
 
 // ==========================================
 // LABELS / ETIQUETAS (Evolution Compat)
@@ -34,14 +35,23 @@ router.get('/label/findLabels/:instance', validateInstanceParam, requireConnecti
 router.post('/label/handleLabel/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
-        const { number, labelId, action = 'add' } = req.body;
+        const { number, labelId, action = 'add' } = req.body || {};
+        // P2-1: destinatário validado; `labelId` normalizado antes de virar string.
+        const v = new ValidationCollector('Parâmetros "number" e "labelId" são obrigatórios.');
+        const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.');
+        const safeLabelId = toSafeString(labelId);
+        if (!safeLabelId) {
+            v.details.push({ field: 'labelId', message: 'Parâmetro "labelId" é obrigatório.' });
+        }
+        if (v.hasErrors) return v.respond(res);
+
         const sock = whatsapp.getSocket(instance);
-        const jid = await resolveJid(sock, number);
+        const jid = await resolveJid(sock, target);
 
         if (action === 'remove') {
-            await sock.removeChatLabel(jid, String(labelId));
+            await sock.removeChatLabel(jid, safeLabelId);
         } else {
-            await sock.addChatLabel(jid, String(labelId));
+            await sock.addChatLabel(jid, safeLabelId);
         }
 
         res.json({ status: 'SUCCESS' });

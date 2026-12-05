@@ -255,8 +255,10 @@ async function resyncSessionContacts(sessionId) {
 
 function updateContact(sessionId, { number, name, pushName }) {
     const store = getStore(sessionId);
-    const cleanNumber = String(number).replace(/[^0-9]/g, '');
-    const jid = number.includes('@') ? number : `${cleanNumber}@s.whatsapp.net`;
+    const rawNumber = number === null || number === undefined ? '' : String(number);
+    const cleanNumber = rawNumber.replace(/[^0-9]/g, '');
+    if (!cleanNumber && !rawNumber.includes('@')) return null;
+    const jid = rawNumber.includes('@') ? rawNumber : `${cleanNumber}@s.whatsapp.net`;
 
     if (!store.contacts[jid]) {
         store.contacts[jid] = { id: jid };

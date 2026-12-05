@@ -5,6 +5,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
 const { downloadSafeBuffer } = require('../utils/ssrf');
+const { toSafeString } = require('../http/validation');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -236,10 +237,13 @@ router.post('/:sessionId/status/read', validateSessionParam, requireConnection, 
 router.post('/:sessionId/status/react', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { messageId, participant, emoji } = req.body || {};
-        if (!messageId || !participant || !emoji) {
+        // P2-1: `messageId`/`participant` precisam ser texto/JID (não objeto/array).
+        const safeMessageId = toSafeString(messageId);
+        const safeParticipant = toSafeString(participant);
+        if (!safeMessageId || !safeParticipant || !emoji) {
             return res.status(400).json({ error: 'Parâmetros "messageId", "participant" e "emoji" são obrigatórios.' });
         }
-        const result = await whatsapp.reactStatus(req.params.sessionId, { messageId, participant, emoji });
+        const result = await whatsapp.reactStatus(req.params.sessionId, { messageId: safeMessageId, participant: safeParticipant, emoji });
         res.json(result);
     } catch (error) {
         res.status(500).json({ error: error.message || 'Falha ao reagir ao status.' });

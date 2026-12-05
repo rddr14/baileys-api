@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
+const { ValidationCollector, sendInvalid } = require('../http/validation');
+const { groupParticipantsMaxItems } = require('../http/validationLimits');
 
 // ==========================================
 // GRUPOS (Evolution Compat)
@@ -61,7 +63,7 @@ router.get('/group/participants/:instance', validateInstanceParam, requireConnec
     try {
         const { instance } = req.params;
         let groupJid = req.query.groupJid;
-        if (!groupJid) {
+        if (typeof groupJid !== 'string' || groupJid.trim() === '') {
             return res.status(400).json({ error: 'Parâmetro groupJid é obrigatório.' });
         }
         if (!groupJid.endsWith('@g.us')) {
@@ -86,21 +88,34 @@ router.get('/group/participants/:instance', validateInstanceParam, requireConnec
 router.post('/group/updateParticipant/:instance', validateInstanceParam, requireConnection, async (req, res) => {
     try {
         const { instance } = req.params;
-        let { groupJid, action = 'add', participants } = req.body;
-        if (!groupJid || !participants) {
-            return res.status(400).json({ error: 'Faltando groupJid ou participants.' });
+        let { groupJid, action = 'add', participants } = req.body || {};
+        // P2-1: `participants` aceita string única/array misto; itens inválidos
+        // são descartados (nunca viram "null@s.whatsapp.net") e há teto de lote.
+        groupJid = groupJid === null || groupJid === undefined ? '' : String(groupJid);
+        const v = new ValidationCollector('Faltando groupJid ou participants.');
+        if (!groupJid) {
+            v.details.push({ field: 'groupJid', message: 'Faltando groupJid ou participants.' });
         }
+        const formattedList = v.requireTargetList('participants', participants);
+        const maxItems = groupParticipantsMaxItems();
+        if (formattedList.length > maxItems) {
+            return sendInvalid(
+                res,
+                `Lote de participants excede o limite de ${maxItems} itens.`,
+                [{ field: 'participants', message: `no máximo ${maxItems} itens.` }],
+                'BATCH_TOO_LARGE'
+            );
+        }
+        if (v.hasErrors) return v.respond(res);
+
         if (!groupJid.endsWith('@g.us')) {
             groupJid += '@g.us';
         }
 
         const sock = whatsapp.getSocket(instance);
-        const formattedList = (Array.isArray(participants) ? participants : [participants]).map(p => {
-            const clean = String(p).replace(/[^0-9]/g, '');
-            return `${clean}@s.whatsapp.net`;
-        });
+        const jids = formattedList.map((clean) => `${clean}@s.whatsapp.net`);
 
-        const result = await sock.groupParticipantsUpdate(groupJid, formattedList, action);
+        const result = await sock.groupParticipantsUpdate(groupJid, jids, action);
         res.json(result);
     } catch (e) {
         console.error('Erro em updateParticipant:', e);
