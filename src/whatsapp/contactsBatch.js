@@ -24,6 +24,7 @@
 
 const globalDirectory = require('../globalDirectory');
 const { sessions } = require('./state');
+const { resolveDisplayName, toSessionDirView, toGlobalDirView } = require('../directoryDisplayName');
 
 const DEFAULT_MAX_INDEX_ENTRIES = 50000;
 // Cap de memória do índice (proteção contra stores gigantes).
@@ -60,58 +61,43 @@ function normalizeJidList(jids) {
 function buildContactIndex({ excludeSessionId = null, maxEntries = MAX_INDEX_ENTRIES } = {}) {
     const index = new Map();
 
-    function setEntry(jid, { pushName, name } = {}) {
-        if (!jid) return;
-        const existing = index.get(jid);
+    function mergeInto(target, jid, entry) {
+        const existing = target.get(jid);
         if (existing) {
-            const nextPush = existing.pushName || (isValidName(pushName) ? pushName.trim() : null);
-            const nextName = existing.name || (isValidName(name) ? name.trim() : null);
-            index.set(jid, { jid, pushName: nextPush, name: nextName });
-            return;
+            target.set(jid, {
+                jid,
+                pushName: existing.pushName || entry.pushName || null,
+                name: existing.name || entry.name || null
+            });
+            return true;
         }
-        if (index.size >= maxEntries) return;
-        index.set(jid, {
-            jid,
-            pushName: isValidName(pushName) ? pushName.trim() : null,
-            name: isValidName(name) ? name.trim() : null
-        });
+        if (target.size >= maxEntries) return false;
+        target.set(jid, entry);
+        return true;
     }
 
     for (const [sessId, sess] of Object.entries(sessions)) {
         if (sessId === excludeSessionId || !sess) continue;
-
-        // `me` (contato dono da sessão) costuma ser o nome mais confiável.
-        const me = sess.sock?.authState?.creds?.me;
-        if (isValidName(me?.name) && me?.id) {
-            const mePhone = String(me.id).split(':')[0].split('@')[0].replace(/\D/g, '');
-            if (mePhone) setEntry(`${mePhone}@s.whatsapp.net`, { pushName: me.name, name: me.name });
-        }
-
-        const store = sess.store;
-        if (!store) continue;
-
-        for (const [key, contact] of Object.entries(store.contacts || {})) {
-            const contactId = contact?.id || key;
-            const jid = contactId && contactId.includes('@') ? contactId : `${key}@s.whatsapp.net`;
-            setEntry(jid, { pushName: contact?.notify, name: contact?.name });
-        }
-
-        // Sempre regride da mensagem mais recente para a mais antiga.
-        for (const list of Object.values(store.messages || {})) {
-            if (!Array.isArray(list)) continue;
-            for (let i = list.length - 1; i >= 0; i--) {
-                const msg = list[i];
-                if (msg?.key?.fromMe || !isValidName(msg?.pushName)) continue;
-                const jid = msg?.key?.remoteJid;
-                if (jid && !jid.endsWith('@g.us') && !index.has(jid)) {
-                    setEntry(jid, { pushName: msg.pushName });
-                }
-            }
+        const sessIndex = buildContactIndexForStore({ store: sess.store, sock: sess.sock }, { maxEntries });
+        for (const [jid, entry] of sessIndex) {
+            mergeInto(index, jid, entry);
         }
     }
 
     return index;
 }
+
+// P3-2B: cache curto do índice `jid -> { pushName, name }` POR SESSÃO e
+// paginação opcional vivem em `contactsIndexCache` (mantém este arquivo ≤350).
+const {
+    PUSHNAME_CACHE_TTL_MS,
+    buildContactIndexForStore,
+    buildSessionContactIndex,
+    invalidatePushNameCache,
+    onContactsUpsert,
+    paginate,
+    parseNonNegativeInt
+} = require('./contactsIndexCache');
 
 /** Números móveis BR com/sem o 9º dígito (mesma regra do `findExistingIdentityRow`). */
 function isBrazilMobile(phone) {
@@ -155,8 +141,14 @@ function buildContactResolver(jids, options = {}) {
         exactPhones.push(phone);
     }
 
-    // 2) Busca em LOTE (uma consulta por bloco de 500, no máximo).
-    const exactIdentities = globalDirectory.getIdentitiesByPhones(exactPhones);
+    // 2) Busca em LOTE (uma consulta por bloco de 500, no máximo; nomes privados
+    // da sessão já mesclados por `resolveDisplayName` quando `sessionId` existe).
+    const exactIdentities = globalDirectory.getIdentitiesByPhones(exactPhones, { sessionId: options.sessionId || null });
+    // Fase 5: nome privado da sessão (TTL no SQL) por telefone, para priorizar
+    // sobre contatos em memória sem consultas individuais (`IN (...)`) por JID.
+    const sessionDirByPhone = options.sessionId
+        ? globalDirectory.getSessionContactsByPhones(options.sessionId, exactPhones)
+        : new Map();
 
     // 3) Fallback fuzzy BR em lote, só para os que não tiveram match exato.
     const fuzzyOriginals = [];
@@ -185,15 +177,96 @@ function buildContactResolver(jids, options = {}) {
         }
     }
 
-    // 5) Índice em memória de pushName (uma varredura no total).
-    const pushIndex = includePushNameIndex ? buildContactIndex({ excludeSessionId }) : new Map();
+    // 5) Índice de pushName. P3-2B: quando há sessão+store e não há exclusão,
+    // usa o cache por sessão (TTL curto). Sempre inclui o índice global das
+    // demais sessões (mantém o comportamento histórico de fallback cruzado).
+    let pushIndex = new Map();
+    if (includePushNameIndex) {
+        const sessionIndex = (options.sessionId && options.store)
+            ? buildSessionContactIndex(options.sessionId, options.store)
+            : null;
+        if (sessionIndex && !excludeSessionId) {
+            const globalIndex = buildContactIndex({ excludeSessionId: options.sessionId });
+            const merged = new Map(sessionIndex);
+            for (const [jid, entry] of globalIndex) {
+                if (!merged.has(jid)) merged.set(jid, entry);
+            }
+            pushIndex = merged;
+        } else {
+            pushIndex = buildContactIndex({ excludeSessionId });
+        }
+    }
+
+    // 5) Identidade por TELEFONE apenas: nomes de contatos/chat não resolvem
+    // `jid -> identity` quando o JID é de terceiro com o mesmo final (DDD 61
+    // vs DDD 11). Só o número canônico exato ou o `br_ddd_last8` casam.
+    const identityByPhone = new Map();
+    function getPrivateIdentity(phone) {
+        if (!options.sessionId) return null;
+        const canonical = globalDirectory.normalizePhone(phone);
+        if (!canonical) return null;
+        const row = globalDirectory.getSessionContact(options.sessionId, canonical);
+        if (!row?.addressbook_name && !row?.crm_name) return null;
+        const privateName = row.addressbook_name || row.crm_name;
+        return {
+            phone: canonical,
+            jid: `${canonical}@s.whatsapp.net`,
+            name: privateName,
+            pushName: privateName,
+            crmName: row.crm_name || null,
+            crmContext: null,
+            addressbookName: row.addressbook_name || null,
+            verifiedName: null,
+            isBusiness: false
+        };
+    }
+    function getPhoneIdentity(phone) {
+        if (!phone) return null;
+        if (identityByPhone.has(phone)) return identityByPhone.get(phone);
+        const canonical = globalDirectory.normalizePhone(phone);
+        let identity = canonical ? (exactIdentities.get(canonical) || fuzzyByOriginal.get(canonical) || null) : null;
+        // Nome privado (`session_contacts`) da sessão corrente: só por telefone
+        // exato — sem o fallback fuzzy que resolveria a variante de DDD 61.
+        if (!identity && canonical && options.sessionId) {
+            const row = globalDirectory.getSessionContact(options.sessionId, canonical);
+            if (row?.addressbook_name || row?.crm_name) {
+                const privateName = row.addressbook_name || row.crm_name;
+                identity = {
+                    phone: canonical,
+                    jid: `${canonical}@s.whatsapp.net`,
+                    name: privateName,
+                    pushName: privateName,
+                    crmName: row.crm_name || null
+                };
+            }
+        }
+        identityByPhone.set(phone, identity);
+        return identity;
+    }
 
     function getIdentity(jid) {
-        return identityByJid.get(jid) || null;
+        const mapped = identityByJid.has(jid) ? identityByJid.get(jid) : null;
+        if (mapped) return mapped;
+        const privateIdentity = getPrivateIdentity(jid);
+        if (privateIdentity) return privateIdentity;
+        return getPhoneIdentity(jid);
     }
 
     function getPushName(jid) {
         if (!jid) return null;
+        if (/^\d{8,15}$/.test(jid) && options.sessionId) {
+            // Chave "apenas número" do store: só o telefone privado exato.
+            const row = globalDirectory.getSessionContact(options.sessionId, jid);
+            if (row?.addressbook_name || row?.crm_name) return row.addressbook_name || row.crm_name;
+        }
+        // 1) Nome privado da sessão por telefone exato / `br_ddd_last8` — nunca
+        // por sufixo de 8 dígitos de outro DDD (evita vazamento 61 <-> 11).
+        const privateIdentity = getPrivateIdentity(jid);
+        if (privateIdentity) return privateIdentity.pushName || privateIdentity.name;
+        const phoneIdentity = options.sessionId ? getPhoneIdentity(jid) : null;
+        if (phoneIdentity?.pushName || phoneIdentity?.name) {
+            return phoneIdentity.pushName || phoneIdentity.name;
+        }
         const identity = getIdentity(jid);
         if (identity?.pushName || identity?.name) return identity.pushName || identity.name;
         const entry = pushIndex.get(jid);
@@ -207,10 +280,19 @@ function buildContactResolver(jids, options = {}) {
     function getContactInfo(jid) {
         const identity = getIdentity(jid);
         const entry = pushIndex.get(jid) || null;
+        // Fase 5: ordem ÚNICA de nomes — contato em memória, `session_contacts`
+        // da sessão (se houver) e fatos globais, via `resolveDisplayName`.
+        const phone = phoneByJid.get(jid) || globalDirectory.normalizePhone(jid);
+        const sessionDir = phone ? sessionDirByPhone.get(phone) || null : null;
+        const displayName = resolveDisplayName({
+            sessionContact: entry ? { name: entry.name, notify: entry.pushName } : null,
+            sessionDir: toSessionDirView(sessionDir),
+            globalDir: toGlobalDirView(identity)
+        });
         return {
             identity,
-            pushName: entry?.pushName || identity?.pushName || identity?.name || null,
-            name: entry?.name || identity?.name || null
+            pushName: displayName || entry?.pushName || identity?.pushName || identity?.name || null,
+            name: displayName || entry?.name || identity?.name || null
         };
     }
 
@@ -271,7 +353,13 @@ function findGlobalPushNameFast(phoneOrJidOrLid, excludeSessionId = null) {
         }
     }
 
-    // 2. Mensagens recebidas e contatos das outras sessões (uma passada por sessão).
+    // 2. Identidade global + nome privado por telefone exato (`br_ddd_last8`).
+    const phoneIdentity = globalDirectory.resolveIdentity(`${cleanNumber}@s.whatsapp.net`);
+    if (phoneIdentity?.pushName || phoneIdentity?.name) {
+        return phoneIdentity.pushName || phoneIdentity.name;
+    }
+
+    // 3. Mensagens recebidas e contatos das outras sessões (uma passada por sessão).
     for (const [, sess] of sessionEntries) {
         const store = sess?.store;
         if (!store) continue;
@@ -296,8 +384,14 @@ function findGlobalPushNameFast(phoneOrJidOrLid, excludeSessionId = null) {
 
 module.exports = {
     MAX_INDEX_ENTRIES,
+    PUSHNAME_CACHE_TTL_MS,
     buildContactIndex,
     buildContactResolver,
+    buildSessionContactIndex,
     findGlobalPushNameFast,
-    normalizeJidList
+    invalidatePushNameCache,
+    normalizeJidList,
+    onContactsUpsert,
+    paginate,
+    parseNonNegativeInt
 };

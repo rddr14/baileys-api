@@ -9,7 +9,7 @@
  * - A API JSON (`/api/*`, Evolution, raiz) e o stream SSE (`text/event-stream`)
  *   NÃO devem passar por CSP/COEP/x-frame-options etc. Esses middlewares são
  *   aplicados SOMENTE em respostas HTML (ver `selectiveSecurityHeaders`), de modo
- *   que requisições de `EvolutionApiService.php`, Laravel e o EventSource ficam
+ *   que requisições de clientes Evolution API v2 e o EventSource ficam
  *   com headers intactos.
  */
 

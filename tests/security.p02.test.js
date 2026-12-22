@@ -43,10 +43,11 @@ function makeTmpDir(prefix) {
 }
 
 const UPLOADS_DIR = makeTmpDir('baileys-p02-uploads-');
-const WEBHOOKS_FILE = path.join(makeTmpDir('baileys-p02-hooks-'), 'webhooks.json');
-const SETTINGS_FILE = path.join(makeTmpDir('baileys-p02-settings-'), 'session_settings.json');
 
 process.env.UPLOADS_DIR = UPLOADS_DIR;
+
+// Persistência isolada em tmp: leitura E escrita (ver `helpers/persistenceIsolation`).
+const persistenceIsolation = require('./helpers/persistenceIsolation');
 
 const path_ssrf = require('../src/utils/ssrf');
 const uploadCleanup = require('../src/utils/uploadCleanup');
@@ -54,26 +55,14 @@ const { upload, uploadSingle, cleanupRequestUploads, uploadErrorHandler } = requ
 const persistence = require('../src/whatsapp/persistence');
 const { sessions } = require('../src/whatsapp/state');
 
-const realGetWebhooks = persistence.getWebhooks;
-const realGetSessionSettings = persistence.getSessionSettings;
-persistence.getWebhooks = function isolated() {
-    if (!fs.existsSync(WEBHOOKS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(WEBHOOKS_FILE, 'utf8')); } catch (_) { return {}; }
-};
-persistence.getSessionSettings = function isolated() {
-    if (!fs.existsSync(SETTINGS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch (_) { return {}; }
-};
-
 const express = require('express');
-const { createValidateSessionParam, createRequireConnection } = require('../src/http/middlewares');
+const { createValidateSessionParam: _unusedCreateValidateSessionParam, createRequireConnection: _unusedCreateRequireConnection } = require('../src/http/middlewares');
 const routes = require('../src/routes');
 const evolutionRoutes = require('../src/evolutionRoutes');
 const { assertSafeWebhookUrl, assertSafeExternalUrl, downloadSafeBuffer } = path_ssrf;
 
 test.after(() => {
-    persistence.getWebhooks = realGetWebhooks;
-    persistence.getSessionSettings = realGetSessionSettings;
+    persistenceIsolation.cleanup();
     for (const dir of tmpDirs) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) { }
     }

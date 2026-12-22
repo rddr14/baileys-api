@@ -764,7 +764,7 @@
                         <!-- Campo comum: Número Destino -->
                         <div class="form-group">
                             <label>Número Destino (com DDD ou JID de grupo/contato)</label>
-                            <input type="text" id="commonNumber" required placeholder="5561999999999 ou 120363024888@g.us">
+                            <input type="text" id="commonNumber" required placeholder="5511999999999 ou 120363024888@g.us">
                         </div>
 
                         <!-- 1. CAMPOS DE TEXTO -->
@@ -799,7 +799,7 @@
                             </div>
                             <div class="form-group">
                                 <label>Rodapé (opcional)</label>
-                                <input type="text" id="btnFooter" placeholder="Ex: Quark GPS • Expira em 5 minutos">
+                                <input type="text" id="btnFooter" placeholder="Ex: Minha Empresa • Expira em 5 minutos">
                             </div>
 
                             <div class="form-group">
@@ -874,11 +874,11 @@
                         <div id="typeFields_contact" style="display: none;">
                             <div class="form-group">
                                 <label>Nome do Contato</label>
-                                <input type="text" id="contactName" placeholder="Ex: Suporte Técnico Quark">
+                                <input type="text" id="contactName" placeholder="Ex: Suporte Técnico">
                             </div>
                             <div class="form-group">
                                 <label>Número do Contato (com DDD)</label>
-                                <input type="text" id="contactPhone" placeholder="Ex: 5561999999999">
+                                <input type="text" id="contactPhone" placeholder="Ex: 5511999999999">
                             </div>
                             <button type="button" onclick="submitCurrentType('contact')">Enviar Cartão de Contato 👤</button>
                         </div>
@@ -897,7 +897,7 @@
                             </div>
                             <div class="form-group">
                                 <label>Nome do Local (opcional)</label>
-                                <input type="text" id="locName" placeholder="Ex: Sede Quark GPS">
+                                <input type="text" id="locName" placeholder="Ex: Sede da Empresa">
                             </div>
                             <div class="form-group">
                                 <label>Endereço Completo (opcional)</label>
@@ -1056,7 +1056,7 @@
                         <div style="background: rgba(15, 23, 42, 0.4); padding: 1rem; border-radius: 8px; border: 1px solid var(--surface-border); margin-top: 1rem;">
                             <label style="font-size: 0.85rem;">Adicionar Participante ao Grupo</label>
                             <div style="display: flex; gap: 0.5rem; margin-top: 0.4rem;">
-                                <input type="text" id="newParticipantNumber" placeholder="5561999999999" style="flex: 1;">
+                                <input type="text" id="newParticipantNumber" placeholder="5511999999999" style="flex: 1;">
                                 <button type="button" onclick="addGroupMember()" style="width: auto; white-space: nowrap;">Adicionar ➕</button>
                             </div>
                         </div>
@@ -1086,7 +1086,7 @@
                         <div class="form-group">
                             <label>Número com DDD</label>
                             <div style="display: flex; gap: 0.5rem;">
-                                <input type="text" id="checkPhoneInput" placeholder="5561999999999" style="flex: 1;">
+                                <input type="text" id="checkPhoneInput" placeholder="5511999999999" style="flex: 1;">
                                 <button type="button" onclick="checkPhoneNumberProfile()" style="width: auto; white-space: nowrap;">Consultar 🔎</button>
                             </div>
                         </div>
@@ -1303,7 +1303,7 @@
         function getPlaceholderForBtnType(type) {
             if (type === 'copy') return 'Código a ser copiado (Chave Pix Copia e Cola ou Senha 2FA)';
             if (type === 'url') return 'https://seusite.com.br';
-            if (type === 'call') return '5561999999999';
+            if (type === 'call') return '5511999999999';
             return 'ID opcional da resposta rápida';
         }
 
@@ -1329,12 +1329,12 @@
             if (preset === 'pix') {
                 document.getElementById('btnTitle').value = 'Fatura em Aberto • Pix';
                 document.getElementById('btnBody').value = 'Olá! Para realizar o pagamento instantâneo, toque no botão abaixo para copiar o código Pix Copia e Cola e cole no aplicativo do seu banco:';
-                document.getElementById('btnFooter').value = 'Quark GPS • Liberação imediata';
+                document.getElementById('btnFooter').value = 'Minha Empresa • Liberação imediata';
                 renderButtonRows([
                     {
                         type: 'copy',
                         text: 'Copiar Pix Copia e Cola',
-                        value: '00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-426655440000520400005303986540599.905802BR5913QUARK SISTEMA6008BRASILIA62070503***6304ABCD'
+                        value: '00020126580014br.gov.bcb.pix0136123e4567-e12b-12d1-a456-426614174000520400005303986540599.905802BR5913MINHA EMPRESA6008BRASILIA62070503***6304ABCD'
                     }
                 ]);
                 showToast('Template Pix Copia e Cola carregado!');
@@ -1354,11 +1354,11 @@
             } else if (preset === 'menu') {
                 document.getElementById('btnTitle').value = 'Central de Atendimento';
                 document.getElementById('btnBody').value = 'Como podemos ajudar você hoje? Selecione uma das opções abaixo:';
-                document.getElementById('btnFooter').value = 'Quark GPS';
+                document.getElementById('btnFooter').value = 'Minha Empresa';
                 renderButtonRows([
                     { type: 'quick_reply', text: 'Falar com Suporte 👤', value: 'suporte' },
                     { type: 'quick_reply', text: '2ª Via de Boleto 📄', value: 'boleto' },
-                    { type: 'url', text: 'Acessar Painel 🌐', value: 'https://novo.quarkgps.com' }
+                    { type: 'url', text: 'Acessar Painel 🌐', value: 'https://example.com' }
                 ]);
                 showToast('Template Menu carregado!');
             }

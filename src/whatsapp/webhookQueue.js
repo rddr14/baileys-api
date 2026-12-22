@@ -151,6 +151,11 @@ function createWebhookQueue(options = {}) {
                 // Timeout: abortamos a tentativa; considera falha por timeout (retentável).
                 if (aborted) outcome = { delivered: false, error: abortError() };
 
+                // P3-3D: notifica a tentativa falha (outbox incrementa attempts).
+                if (!outcome.delivered && typeof item.onAttemptFailed === 'function') {
+                    try { item.onAttemptFailed(outcome.error); } catch (_) {}
+                }
+
                 const classified = outcome.delivered ? { retryable: false } : classifyError(outcome.error);
                 const canRetry = !stopped && !outcome.delivered && classified.retryable && attemptNo <= config.maxRetries;
 

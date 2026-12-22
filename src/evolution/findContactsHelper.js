@@ -1,6 +1,6 @@
 const whatsapp = require('../whatsapp');
 const { matchPhone } = require('../http/jid');
-const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { buildContactResolver, paginate } = require('../whatsapp/contactsBatch');
 const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 
 // POST ou GET /chat/findContacts/:instance (Busca de contatos por número ou nome)
@@ -45,7 +45,7 @@ const handleFindContacts = async (req, res) => {
             ...chatList
                 .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
                 .map((c) => c.id)
-        ]);
+        ], { sessionId: instance, store });
 
         const uniqueContactsMap = new Map();
         for (const c of contactList) {
@@ -201,7 +201,9 @@ const handleFindContacts = async (req, res) => {
             } catch (_) { }
         }
 
-        res.json(contacts);
+        const pageLimit = req.query.limit !== undefined ? req.query.limit : body.limit;
+        const pageOffset = req.query.offset !== undefined ? req.query.offset : body.offset;
+        res.json(paginate(contacts, { limit: pageLimit, offset: pageOffset }));
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
     }

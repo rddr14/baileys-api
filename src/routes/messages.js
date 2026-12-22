@@ -108,7 +108,7 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
             return res.status(422).json({ success: false, error: e.message });
         }
 
-        console.log(`[${ctx.sessionId}] Enviando mídia para JID resolvido: ${jid}`);
+        logger.info('messages.media_send', { sessionId: ctx.sessionId, jid });
 
         // Mídia do upload/base64/textual (precedência histórica do handler).
         const mediaInput = messaging.extractMediaInput({ file, base64, body: req.body });
@@ -117,7 +117,7 @@ textMediaRouter.post('/:sessionId/messages/media', validateSessionParam, require
         const options = messaging.resolveQuoted(
             (id) => whatsapp.findMessageById(ctx.sessionId, id),
             quotedId,
-            (id) => console.warn(`[${ctx.sessionId}] quotedId ${id} não encontrado no store; enviando mídia sem citação.`)
+            (id) => logger.warn('messages.quoted_not_found', { sessionId: ctx.sessionId, quotedId: id })
         );
 
         const result = await messaging.sendMedia(sock, jid, mediaInput, {
@@ -181,7 +181,7 @@ restRouter.post('/:sessionId/messages/location', validateSessionParam, requireCo
             return res.status(422).json({ success: false, error: e.message });
         }
 
-        console.log(`[${sessionId}] Enviando localização para JID resolvido: ${jid}`);
+        logger.info('messages.location_send', { sessionId, jid });
         const result = await messaging.sendLocation(sock, jid, { latitude, longitude, name, address });
         res.json({ success: true, resolvedJid: jid, result });
     } catch (error) {
@@ -249,8 +249,9 @@ restRouter.post('/:sessionId/messages/react', validateSessionParam, requireConne
     try {
         const { number, messageId, emoji } = req.body || {};
         // P2-1: destinatário/messageId validados antes de montar o JID.
+        // P3-1B (Q-5): `@lid` preservado (operação sobre mensagem existente).
         const v = new ValidationCollector('Faltando "number" ou "messageId".');
-        const jid = toPhoneJid(v.requireTarget('number', number, 'Faltando "number" ou "messageId".'));
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Faltando "number" ou "messageId".', { allowJid: true }));
         const safeMessageId = v.requireString('messageId', messageId, 'Faltando "number" ou "messageId".');
         if (v.hasErrors) return v.respond(res);
 
@@ -269,8 +270,9 @@ restRouter.post('/:sessionId/messages/read', validateSessionParam, requireConnec
     try {
         const { number, messageId } = req.body || {};
         // P2-1: destinatário/messageId validados antes de montar o JID.
+        // P3-1B (Q-5): `@lid` preservado (operação sobre mensagem existente).
         const v = new ValidationCollector('Faltando "number" ou "messageId".');
-        const jid = toPhoneJid(v.requireTarget('number', number, 'Faltando "number" ou "messageId".'));
+        const jid = toPhoneJid(v.requireTarget('number', number, 'Faltando "number" ou "messageId".', { allowJid: true }));
         const safeMessageId = v.requireString('messageId', messageId, 'Faltando "number" ou "messageId".');
         if (v.hasErrors) return v.respond(res);
 

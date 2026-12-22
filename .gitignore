@@ -1,32 +1,51 @@
-# Dependências
+# Dependencies
 node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
 
-# Variáveis de ambiente
+# Environment
 .env
+.env.*
+!.env.example
 
-# Sessões do WhatsApp e dados locais sensíveis
+# Database files
+*.db
+*.db-*
+*.db.backup-*
 auth_info_baileys_*
 global_directory.db*
-baileys_store.json
-labels_*.json
+webhook_outbox.db*
+
+# Sensitive runtime files
 webhooks.json
 session_settings.json
+labels_*.json
+label_assocs_*.json
+baileys_store.json
 
-# Arquivos de Upload
+# Uploads
 uploads/*
 !uploads/.gitkeep
 
-# Logs do sistema e PM2
+# Logs
 logs/
 *.log
+npm-debug.log*
 
-# Arquivos de Sistema Operacional e IDEs
+# Backups and patches
+backups/
+*.bak*
+*.orig
+*.rej
+
+# Tooling / Coverage
+.opencode/
+coverage/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
 .DS_Store
 Thumbs.db
-.idea/
-.vscode/
-
-*.bak*

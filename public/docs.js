@@ -62,7 +62,7 @@ function updateAllDynamicCode() {
         var parsedBody = null;
         try { if (bodyStr) parsedBody = JSON.parse(bodyStr); } catch(_) {}
 
-        var finalPath = epPath.replace('{instance}', inst).replace('{sessionId}', inst).replace('{phone}', '5561991748140').replace('{labelId}', '10');
+        var finalPath = epPath.replace('{instance}', inst).replace('{sessionId}', inst).replace('{phone}', '5511999999999').replace('{labelId}', '10');
 
         // Atualiza cURL
         var curl = 'curl -X ' + epMethod + ' "' + base + finalPath + '"';

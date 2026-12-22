@@ -61,7 +61,7 @@ mkdir -p uploads
 
 # 5. Instala dependências do projeto
 echo -e "\n${BLUE}[5/5] Instalando dependências do projeto...${NC}"
-npm install --omit=dev
+npm ci --omit=dev
 
 # Inicia ou reinicia com PM2
 echo -e "\n${BLUE}Iniciando aplicação com PM2...${NC}"
@@ -77,4 +77,6 @@ echo -e "Para ver o status do processo:   ${BLUE}pm2 status${NC}"
 echo -e "Para reiniciar o serviço:       ${BLUE}pm2 restart baileys-api${NC}"
 echo -e "Para parar o serviço:           ${BLUE}pm2 stop baileys-api${NC}"
 echo -e "====================================================\n"
+echo -e "${RED}IMPORTANTE:${NC} Em produção, configure ${BLUE}API_KEYS${NC} e ${BLUE}CORS_ORIGINS${NC} no arquivo ${BLUE}.env${NC} antes de expor a API."
+echo -e "Após editar o .env, aplique as mudanças com: ${BLUE}pm2 restart baileys-api --update-env${NC}\n"
 

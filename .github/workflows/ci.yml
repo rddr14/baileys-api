@@ -1,6 +1,6 @@
 name: CI
 
-# P2-3: pipeline básico sem segredos nem dados de produção.
+# Pipeline básico sem segredos nem dados de produção.
 # Todos os testes usam SQLite em memória e diretórios temporários (os.tmpdir()).
 
 on:
@@ -43,7 +43,13 @@ jobs:
       - name: Circular dependency check
         run: npm run check:cycles
 
-      - name: Contract snapshot (73 rotas nativas + 41 Evolution + exports)
+      - name: Lint (no-console / no-unused-vars)
+        run: npm run lint
+
+      - name: Dependency audit (production, high)
+        run: npm run audit
+
+      - name: Contract snapshot (78 rotas nativas + 46 Evolution + 42 exports)
         run: npm run test:contract
 
       - name: Unit + integration tests

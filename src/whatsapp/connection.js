@@ -1,6 +1,6 @@
 const {
     default: makeWASocket,
-    fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore
 } = require('@whiskeysockets/baileys');
 const pino = require('pino');
@@ -16,12 +16,11 @@ const {
     createGroupCache
 } = require('./state');
 const {
-    getWebhooks,
     getButtonSettings,
     getWebhook,
     getWebhookSecret
 } = require('./persistence');
-const { createStore } = require('./store');
+const { createStore, getMessageById } = require('./store');
 const { createConnectionUpdateHandler } = require('./connectionHandler');
 const { logger } = require('../utils/logger');
 
@@ -41,15 +40,28 @@ const waLogger = pino({
 let cachedWaVersion = null;
 
 /**
- * Busca e faz cache da versão mais recente do Baileys/WA Web no processo.
+ * Versão Web do WhatsApp usada quando a consulta remota falha (rede restrita,
+ * DNS de raw.githubusercontent.com bloqueado etc.). Sem este fallback o serviço
+ * reconecta eternamente com uma versão obsoleta e o handshake volta 405
+ * ("Connection Failure") em todas as sessões.
+ */
+const WA_VERSION_FALLBACK = [2, 3000, 1057616471];
+
+/**
+ * Busca e faz cache da versão Web mais recente aceita pelo WhatsApp.
+ *
+ * `fetchLatestWaWebVersion` consulta `web.whatsapp.com` (mesma origem do
+ * handshake); `fetchLatestBaileysVersion` dependia do GitHub, inacessível neste
+ * servidor. Em falha total usamos WA_VERSION_FALLBACK em vez de lançar erro.
  */
 async function getCachedBaileysVersion() {
     if (cachedWaVersion && (Date.now() - cachedWaVersion.fetchedAt) < WA_VERSION_CACHE_TTL_MS) {
         return cachedWaVersion;
     }
+
     try {
-        const result = await fetchLatestBaileysVersion();
-        cachedWaVersion = { ...result, fetchedAt: Date.now() };
+        const { version, isLatest } = await fetchLatestWaWebVersion();
+        cachedWaVersion = { version, isLatest, fetchedAt: Date.now() };
         return cachedWaVersion;
     } catch (err) {
         if (cachedWaVersion) {
@@ -59,7 +71,14 @@ async function getCachedBaileysVersion() {
             });
             return cachedWaVersion;
         }
-        throw err;
+
+        logger.warn('wa.version_hardcoded_fallback', {
+            error: err.message,
+            version: WA_VERSION_FALLBACK.join('.')
+        });
+
+        cachedWaVersion = { version: WA_VERSION_FALLBACK, isLatest: false, fetchedAt: Date.now() };
+        return cachedWaVersion;
     }
 }
 
@@ -175,9 +194,7 @@ async function connectToWhatsApp(sessionId, options = {}) {
             getMessage: async (key) => {
                 const currentStore = sessions[sessionId]?.store;
                 if (!currentStore || !key?.remoteJid || !key?.id) return undefined;
-                const list = currentStore.messages[key.remoteJid];
-                if (!list) return undefined;
-                const found = list.find((m) => m.key?.id === key.id);
+                const found = getMessageById(currentStore, key.remoteJid, key.id);
                 return found?.message || undefined;
             }
         });
@@ -228,7 +245,6 @@ function getSavedSessionIds() {
 
 function getAllSessions() {
     const list = [];
-    const webhooks = getWebhooks();
 
     const knownSessions = new Set([
         ...Object.keys(sessions),

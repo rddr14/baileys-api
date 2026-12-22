@@ -4,6 +4,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { assertSafeWebhookUrl } = require('../utils/ssrf');
 const { sessionLimiter } = require('../http/rateLimit');
+const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -116,7 +117,7 @@ router.put('/:sessionId/online-status', validateSessionParam, async (req, res) =
         await whatsapp.setOnlineStatus(req.params.sessionId, showOnline);
         res.json({ success: true, showOnline, message: 'Status online atualizado com sucesso.' });
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Falha ao atualizar status online:`, error);
+        logger.error('session.online_status_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message });
     }
 });

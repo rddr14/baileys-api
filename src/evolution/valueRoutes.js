@@ -11,7 +11,6 @@
 
 const { createValidateSessionParam } = require('../http/middlewares');
 const { createUrlGuardSessionId } = require('../http/sessionUrlGuard');
-const { SESSION_ID_REGEX } = require('../utils/sessionId');
 
 const INSTANCE_PARAM = ':instance';
 

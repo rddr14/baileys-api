@@ -219,7 +219,7 @@ function listStatuses(sessionId, { participant, fromMe, limit = 50 } = {}) {
 
     const maxItems = Math.max(1, Math.min(300, Number(limit) || 50));
     const sliced = items.slice(0, maxItems).map((item) => {
-        const { raw, ...rest } = item;
+        const { raw: _raw, ...rest } = item;
         return {
             ...rest,
             viewers: Array.isArray(store.statusReceipts?.[item.id]) ? store.statusReceipts[item.id] : []

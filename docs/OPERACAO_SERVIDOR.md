@@ -5,7 +5,7 @@
 > Sempre atualizar junto com `docs/ai/SYSTEM_MAP.md` e `README.md`.
 
 Este runbook descreve como operar, atualizar, diagnosticar e fazer backup do serviço
-`baileys-api` em produção (estado pós P00, P0, P1 e P2 — commit da linha `main`).
+`baileys-api` em produção (estado pós P00, P0, P1 e P2 — linha `main`).
 
 ---
 
@@ -22,6 +22,8 @@ Este runbook descreve como operar, atualizar, diagnosticar e fazer backup do ser
 | Disco raiz | ~193 GB totais, ~130 GB livres (~33% usado) |
 | Sessões persistidas | algumas unidades de `auth_info_baileys_*.db` (contagem exata omitida) |
 | Porta HTTP | `3000` (padrão; sobrescrevível por `PORT`) |
+| Readiness | `GET /ready` (P3-2C): verifica shutdown, acesso ao `UPLOADS_DIR` e saúde do SQLite; `200`/`503` (ver §4) |
+| Artefatos `*.bak-*` no disco | `.env.bak-*`, `webhooks.json.bak-*`, `auth_info_*.db*.bak-*`, `src/whatsapp.js.bak-pushname` — **ignorados** por `.gitignore`/`.dockerignore`, mas contêm segredos/dados: manter fora de backups e remover após conferir |
 
 > ⚠️ Os valores acima são **agregados**. Nunca cole em tickets/logs o conteúdo de
 > `webhooks.json`, `session_settings.json`, `labels_*.json` ou trechos de `.db`.
@@ -34,6 +36,7 @@ module.exports = {
     {
       name: 'baileys-api',
       script: 'src/server.js',
+      exec_mode: 'fork',
       instances: 1,
       autorestart: true,
       watch: false,
@@ -101,7 +104,7 @@ Regras:
 
 ```bash
 # 1) Vá para o diretório do projeto e confira estado limpo
-cd /mnt/dados/baileys-api
+cd /opt/baileys-api
 git status --short            # nada de .db/.env/webhooks.json untracked pendente
 git fetch --tags origin
 
@@ -126,6 +129,8 @@ pm2 restart baileys-api
 
 # 8) Verifique saúde
 curl -fsS http://127.0.0.1:3000/health
+# Prontidão (dependências: uploads + SQLite + não estar desligando)
+curl -fsS http://127.0.0.1:3000/ready
 ```
 
 > **Nota sobre `pm2 reload` vs `restart`:** com `instances: 1`, `pm2 reload` e
@@ -137,6 +142,9 @@ curl -fsS http://127.0.0.1:3000/health
 ```bash
 # Liveness (público, sem auth): deve retornar 200 + uptimeSec/timestamp
 curl -fsS http://127.0.0.1:3000/health
+
+# Readiness (público, sem auth): 200 só quando uploads + SQLite estão saudáveis
+curl -fsS http://127.0.0.1:3000/ready
 
 # Métricas (autenticado): exige API key no header
 curl -fsS -H "x-api-key: $API_KEY" http://127.0.0.1:3000/api/metrics
@@ -152,6 +160,8 @@ pm2 describe baileys-api | grep -Ei "status|restarts|memory|uptime"
 Critérios de saúde:
 
 - `/health` → `200` com `status: "ok"` e `uptimeSec` crescendo.
+- `/ready` → `200` com `status: "ready"`; `503`/`"not_ready"` durante shutdown ou
+  se `UPLOADS_DIR` estiver inacessível ou o SQLite falhar (ver §4).
 - `/api/metrics` → `200` (401 se faltar chave; 503 se produção sem chave).
 - Logs com `boot.listening` e `session.auto_connect` sem `session.auto_connect_failed` em série.
 - Sessões conectadas (`sessions.connected`) coerente com o esperado.
@@ -291,6 +301,8 @@ A fila em memória (P1-2):
 - Concorrência `WEBHOOK_MAX_CONCURRENCY` (8); retry com backoff+jitter só para erro
   transitório (rede/timeout/HTTP 408/429/5xx); 4xx permanentes e SSRF **não** retentam.
 - Fila limitada (`WEBHOOK_MAX_QUEUE_SIZE`=500); excedente é descartado (`dropped`).
+- A fila é **em memória**: um `pm2 restart` descarta itens pendentes (sem DLQ). Com
+  destinos lentos, prefira alertar via `webhooks.queued`/`dropped`.
 
 Checklist:
 
@@ -306,12 +318,26 @@ Checklist:
 5. **Fallback:** `WEBHOOK_FALLBACK_URL`/`WEBHOOK_URL` só são usados para sessões **sem**
    webhook próprio e com `WEBHOOK_FALLBACK_ENABLED=true`.
 
+> ✅ **Q-1 corrigido (P3-1A):** `POST /webhook/set/:instance` (camada Evolution) voltou a
+> funcionar — o `require` de `assertSafeWebhookUrl` foi restaurado em
+> `src/evolution/webhooks.js`. URL pública válida → **200** `{ status:"SUCCESS" }`; URL de
+> metadata/loopback fora da allowlist → **400** `{ status:"ERROR" }` (anti-SSRF). Regressão
+> coberta por `tests/p31.evolution-webhook.test.js`.
+
 ---
 
 ## 4. Saúde, métricas e logs
 
 - **`GET /health`** (público): `200` com `{ success, status: "ok", apiKeyRequired, uptimeSec, timestamp }`;
   `503` com `status: "shutting_down"` durante o desligamento.
+- **`GET /ready`** (público, P3-2C): readiness operacional. Responde `200`
+  `{ success: true, status: "ready", checks: { shutdown, uploads, sqlite }, timestamp }`
+  somente quando **não** está desligando, o `UPLOADS_DIR` existe e é acessível
+  (leitura/escrita) e o SQLite do diretório global responde (`SELECT 1`). Caso
+  contrário `503` com `status: "not_ready"` e o `checks` correspondente em `ok: false`.
+  Não expõe caminhos de filesystem, chunks nem secrets. Use-o como probe de
+  *readiness* (balanceador/healthcheck que decide enviar tráfego); use `/health`
+  como *liveness* (reinício do processo).
 - **`GET /api/metrics`** (autenticado): uptime, `pid`, versão Node, memória
   (rss/heap), sessões por estado (sem identificadores), `sse.activeClients`, métricas de
   webhooks (sanitizadas) e status de `uploads`. **Nunca** inclui secrets nem JIDs.
@@ -371,13 +397,36 @@ cp webhooks.json session_settings.json labels_*.json label_assocs_*.json "/backu
 > Os arquivos de backup contêm **segredos e dados pessoais**. Guarde em volume criptografado,
 > com permissões restritas (`chmod 600`, dono = usuário do serviço) e retenção definida (LGPD).
 
+**C) Script pronto `scripts/backup.sh` (backup online + rotação, P3-2C):**
+
+Automatiza a abordagem **B** para todos os `.db` (`.backup` do better-sqlite3, sem parar o
+serviço), copia os JSONs de configuração, aplica `chmod 600` nos artefatos e faz rotação.
+
+```bash
+# Padrão: destino ./backups, mantém 7 cópias
+scripts/backup.sh
+
+# Configurável por ambiente
+BACKUP_DIR=/backups RETENTION=14 scripts/backup.sh
+
+# Agendamento diário (crontab do usuário do serviço), ex. 03:15
+15 3 * * * cd /opt/baileys-api && BACKUP_DIR=/backups scripts/backup.sh >>/var/log/baileys-backup.log 2>&1
+```
+
+- `BACKUP_DIR` (padrão `./backups`), `RETENTION` (padrão `7`; `0` desativa a rotação),
+  `BASE_DIR` (padrão a raiz do projeto).
+- Cada execução cria `$BACKUP_DIR/baileys-<AAAmmdd-HHMMSS>/` com os `.db` (backup online
+  consistente) e os JSONs de configuração, tudo com permissão `600`.
+- Não inclui `uploads/` (efêmero) nem `node_modules/`. Mantenha `$BACKUP_DIR` fora do
+  repositório (ou ignore-o) por conter segredos.
+
 ### 5.3 Restauração
 
 ```bash
 pm2 stop baileys-api
 # Remova o estado atual (após confirmar backup): .db, -wal, -shm e JSONs
 mv auth_info_baileys_*.db* global_directory.db* /tmp/opencode/estado-antigo/ 2>/dev/null
-tar xzf /backups/baileys-<STAMP>.tgz -C /mnt/dados/baileys-api
+tar xzf /backups/baileys-<STAMP>.tgz -C /opt/baileys-api
 # Garanta permissões do dono do serviço
 pm2 start baileys-api && pm2 save
 curl -fsS http://127.0.0.1:3000/health
@@ -393,6 +442,8 @@ sem backup prévio).
 - [ ] `.env` presente, com `API_KEYS`/`CORS_ORIGINS` em produção.
 - [ ] `instances: 1` no PM2; nunca cluster.
 - [ ] Deploy: tag de backup → `npm ci --omit=dev` → `npm run check` → `pm2 restart` → `/health`.
+- [ ] Readiness: `curl -fsS /ready` → `200 "ready"` (uploads + SQLite + não desligando).
 - [ ] Encerramento sempre gracioso (`pm2 restart`/`stop`, nunca `kill -9`).
 - [ ] Backup: SQLite via `.backup` ou com serviço parado; nunca copiar `-wal` solto.
+  Automatize com `scripts/backup.sh` (`BACKUP_DIR`/`RETENTION`).
 - [ ] Diagnóstico: `/health`, `/api/metrics`, `pm2 logs`, tamanho dos `*.db-wal`.

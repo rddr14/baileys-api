@@ -23,6 +23,7 @@
  */
 
 const fs = require('fs');
+const messagingMedia = require('./messagingMedia');
 const DEFAULT_MEDIA_TYPE = 'document';
 const DEFAULT_AUDIO_MIMETYPE = 'audio/ogg';
 
@@ -175,11 +176,53 @@ function sanitizeVCardName(value) {
         .trim();
 }
 
-/** Monta o vCard 3.0 de um contato (nome sanitizado + telefone apenas dígitos). */
-function buildVCard(fullName, cleanPhone) {
+/**
+ * Sanitiza um valor textual para uma única propriedade vCard (Q-4).
+ *
+ * Mantém a mesma defesa de `sanitizeVCardName` contra injeção de linha, mas
+ * preserva o valor original separado por `;`/`,` — que o vCard 3.0 usa para
+ * `ORG` (componentes) e listas. A remoção de `\` evita sequências de escape.
+ */
+function sanitizeVCardValue(value) {
+    return String(value ?? '')
+        .replace(/\\/g, '')
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * Monta o vCard 3.0 de um contato.
+ *
+ * Campos obrigatórios: `fullName` (sanitizado) + `cleanPhone` (apenas dígitos).
+ * Campos opcionais (Q-4): `organization` (`ORG`), `email` (`EMAIL`) e `url`
+ * (`URL`). Qualquer tentativa de injeção de linha (`\r`, `\n`, etc.) é
+ * neutralizada — o vCard preserva a mesma estrutura base de 5 linhas sem
+ * os campos opcionais e nunca ganha uma linha forjada.
+ *
+ * @param {string} fullName
+ * @param {string} cleanPhone
+ * @param {{ organization?: string, email?: string, url?: string }} [extra]
+ */
+function buildVCard(fullName, cleanPhone, extra = {}) {
     const digits = String(cleanPhone ?? '').replace(/[^0-9]/g, '');
     const name = sanitizeVCardName(fullName) || digits;
-    return `BEGIN:VCARD\nVERSION:3.0\nFN:${name}\nTEL;type=CELL;type=VOICE;waid=${digits}:+${digits}\nEND:VCARD`;
+    const opts = extra && typeof extra === 'object' ? extra : {};
+    const org = sanitizeVCardValue(opts.organization ?? opts.org);
+    const email = sanitizeVCardValue(opts.email);
+    const url = sanitizeVCardValue(opts.url);
+    const extraLines = [];
+    if (org) extraLines.push(`ORG:${org}`);
+    if (email) extraLines.push(`EMAIL:${email}`);
+    if (url) extraLines.push(`URL:${url}`);
+    return [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        `FN:${name}`,
+        ...extraLines,
+        `TEL;type=CELL;type=VOICE;waid=${digits}:+${digits}`,
+        'END:VCARD'
+    ].join('\n');
 }
 
 async function sendLocation(socket, jid, { latitude, longitude, name, address }, { options = {} } = {}) {
@@ -209,7 +252,13 @@ async function sendContact(socket, jid, contacts, {
     const cards = list.map((c) => {
         const item = c && typeof c === 'object' ? c : {};
         const cleanPhone = String(item.phone ?? item.phoneNumber ?? item.wuid ?? '').replace(/[^0-9]/g, '');
-        return { vcard: buildVCard(item.name || item.fullName || cleanPhone, cleanPhone) };
+        return {
+            vcard: buildVCard(item.name || item.fullName || cleanPhone, cleanPhone, {
+                organization: item.organization ?? item.org,
+                email: item.email,
+                url: item.url
+            })
+        };
     });
     const displayName = sanitizeVCardName(first.name || first.fullName)
         || defaultDisplayName;
@@ -244,6 +293,37 @@ async function markAsRead(socket, keys) {
     await socket.readMessages(list);
 }
 
+/**
+ * Edita o texto de uma mensagem já enviada (M-4).
+ *
+ * Baileys sinaliza edição enviando `{ text, edit: <key> }`. O `key` completo
+ * (`id`, `remoteJid`, `participant`, `fromMe`) é responsabilidade do adapter.
+ */
+async function editMessage(socket, jid, { text, key }, { options = {} } = {}) {
+    return socket.sendMessage(jid, { text, edit: key }, options);
+}
+
+/** Apaga a mensagem para todos enviando `{ delete: <key> }` (M-4). */
+async function deleteMessageForEveryone(socket, jid, { key }, { options = {} } = {}) {
+    return socket.sendMessage(jid, { delete: key }, options);
+}
+
+/**
+ * Agrega os votos de uma enquete (M-5) a partir da mensagem armazenada.
+ *
+ * `aggregate` é injetado pelo adapter (`getAggregateVotesInPollMessage`),
+ * evitando dependência direta do Baileys no service. `meId` identifica o
+ * próprio usuário para excluí-lo dos votantes, como faz o Baileys.
+ *
+ * @param {object} storedMessage mensagem com `message` (pollCreation*) e `pollUpdates`
+ * @param {Function} aggregate (storedMessage, meId) => [{ name, voters }]
+ * @param {string} [meId]
+ */
+function getPollVote(storedMessage, aggregate, meId) {
+    if (!storedMessage || typeof aggregate !== 'function') return [];
+    return aggregate(storedMessage, meId) || [];
+}
+
 module.exports = {
     DEFAULT_MEDIA_TYPE,
     DEFAULT_AUDIO_MIMETYPE,
@@ -253,6 +333,7 @@ module.exports = {
     extractMediaInput,
     buildMediaPayload,
     sanitizeVCardName,
+    sanitizeVCardValue,
     buildVCard,
     sendText,
     sendMedia,
@@ -261,5 +342,9 @@ module.exports = {
     sendContact,
     sendPoll,
     sendReaction,
-    markAsRead
+    markAsRead,
+    editMessage,
+    deleteMessageForEveryone,
+    getPollVote,
+    ...messagingMedia
 };

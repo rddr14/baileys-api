@@ -20,7 +20,7 @@ const { mountRoutes } = require('./http/mounts');
 const { createRequestContextMiddleware } = require('./http/requestContext');
 const { selectiveSecurityHeaders } = require('./http/securityHeaders');
 const { resolveTrustProxy } = require('./http/rateLimit');
-const { buildLivenessBody } = require('./routes/health');
+const { buildLivenessBody, buildReadinessBody } = require('./routes/health');
 
 function createApp() {
     const app = express();
@@ -53,11 +53,27 @@ function createApp() {
         res.status(shutting ? 503 : 200).json(body);
     });
 
+    // Readiness (P3-2C): público, verifica shutdown, acesso ao `UPLOADS_DIR` e
+    // saúde do SQLite. Dependências lazy (evitam carregar domínio no boot/testes).
+    app.get('/ready', (req, res) => {
+        const { isShuttingDown } = require('./whatsapp/lifecycle');
+        const { getUploadsDir } = require('./utils/uploadCleanup');
+        const { db } = require('./globalDirectory');
+        const body = buildReadinessBody({
+            isShuttingDown: Boolean(isShuttingDown),
+            uploadsDir: getUploadsDir(),
+            checkSqlite: () => {
+                db.prepare('SELECT 1 AS ok').get();
+                return true;
+            }
+        });
+        res.status(body.success ? 200 : 503).json(body);
+    });
+
     // Rota amigável para a Documentação RESTful
     app.get('/docs', (req, res) => {
         res.sendFile(path.join(__dirname, '../public/docs.html'));
     });
-
     // Gate único de API key + rotas nativas, Evolution e espelhos de raiz (P0-1).
     mountRoutes(app);
 

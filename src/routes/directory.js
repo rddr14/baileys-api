@@ -49,7 +49,11 @@ router.get('/directory/stats', (req, res) => {
 
 router.get('/directory/resolve/:query', (req, res) => {
     try {
-        const identity = whatsapp.globalDirectory.resolveIdentity(req.params.query);
+        // Fase 5: mesma prioridade única de nomes (aceita ?sessionId= opcional).
+        const sessionId = typeof req.query.sessionId === 'string' && req.query.sessionId.trim()
+            ? req.query.sessionId.trim()
+            : null;
+        const identity = whatsapp.globalDirectory.searchIdentityForSession(req.params.query, { sessionId });
         res.json({ success: true, identity });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });

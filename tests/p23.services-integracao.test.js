@@ -310,6 +310,44 @@ test('P2-3 reação e leitura: keys enviadas ao socket', async () => {
 });
 
 // ---------------------------------------------------------------------
+// 6b. P3-1B (Q-5): `@lid` preservado em react/read (nativa + Evolution).
+// ---------------------------------------------------------------------
+test('P3-1B @lid: react/read nativos preservam o JID @lid sem onWhatsApp', async () => {
+    const lid = '123456789012345@lid';
+    let onWhatsAppCalls = 0;
+    sessions[NATIVE].sock.onWhatsApp = async (n) => { onWhatsAppCalls += 1; return [{ exists: true, jid: `${n}@s.whatsapp.net` }]; };
+
+    const react = await postJson(`/api/${NATIVE}/messages/react`, { number: lid, messageId: 'm-lid', emoji: '🔥' });
+    assert.equal(react.status, 200);
+    assert.deepEqual(sends(NATIVE)[0].payload.react, { text: '🔥', key: { id: 'm-lid', remoteJid: lid } });
+
+    const read = await postJson(`/api/${NATIVE}/messages/read`, { number: lid, messageId: 'm-lid' });
+    assert.equal(read.status, 200);
+    const r = sessions[NATIVE].socketLog.find((e) => e.type === 'readMessages');
+    assert.deepEqual(r.keys, [{ remoteJid: lid, id: 'm-lid', participant: lid }]);
+
+    assert.equal(onWhatsAppCalls, 0, 'operações em mensagem existente não consultam onWhatsApp');
+});
+
+test('P3-1B @lid: reaction Evolution preserva @lid em `number` e em `key.remoteJid`', async () => {
+    const lid = '987654321098765@lid';
+    await postJson(`/message/reaction/${EVO}`, { reaction: '👍', number: lid });
+    assert.equal(sends(EVO)[0].jid, lid, 'number @lid não vira @s.whatsapp.net');
+
+    await postJson(`/message/reaction/${EVO}`, { reaction: '👍', key: { id: 'm2', remoteJid: lid } });
+    assert.equal(sends(EVO)[1].jid, lid);
+
+    await postJson(`/chat/markMessageAsRead/${EVO}`, { readMessages: [{ remoteJid: lid, id: 'x2' }] });
+    const eRead = sessions[EVO].socketLog.find((e) => e.type === 'readMessages');
+    assert.deepEqual(eRead.keys, [{ remoteJid: lid, id: 'x2', participant: lid }]);
+});
+
+test('P3-1B @lid: número puro na reaction Evolution continua virando @s.whatsapp.net', async () => {
+    await postJson(`/message/reaction/${EVO}`, { reaction: '👍', number: '5511977776666' });
+    assert.equal(sends(EVO)[0].jid, '5511977776666@s.whatsapp.net');
+});
+
+// ---------------------------------------------------------------------
 // 7. Presença: nativa (wait síncrono) x Evolution (agendado).
 // ---------------------------------------------------------------------
 test('P2-3 presença: nativa com wait=true responde com elapsedMs e envia paused', async () => {

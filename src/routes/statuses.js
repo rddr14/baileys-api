@@ -6,6 +6,7 @@ const { createRequireConnection, createValidateSessionParam } = require('../http
 const { uploadSingle, cleanupRequestUploads } = require('../http/uploads');
 const { downloadSafeBuffer } = require('../utils/ssrf');
 const { toSafeString } = require('../http/validation');
+const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -92,7 +93,7 @@ router.post('/:sessionId/status/text', validateSessionParam, requireConnection, 
         });
         res.json(result);
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Erro ao publicar status de texto:`, error);
+        logger.error('status.text_publish_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao publicar status de texto.' });
     }
 });
@@ -127,7 +128,7 @@ router.post('/:sessionId/status/media', validateSessionParam, requireConnection,
         });
         res.json(result);
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Erro ao publicar status de mídia:`, error);
+        logger.error('status.media_publish_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao publicar status de mídia.' });
     } finally {
         cleanupRequestUploads(req);
@@ -173,7 +174,7 @@ router.post('/:sessionId/status/send', validateSessionParam, requireConnection, 
         });
         res.json(result);
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Erro ao publicar status:`, error);
+        logger.error('status.publish_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao publicar status.' });
     } finally {
         cleanupRequestUploads(req);
@@ -193,7 +194,7 @@ router.post('/:sessionId/status/delete', validateSessionParam, requireConnection
         });
         res.json(result);
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Erro ao apagar status:`, error);
+        logger.error('status.delete_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao apagar status.' });
     }
 });
@@ -208,7 +209,7 @@ router.delete('/:sessionId/status/:messageId', validateSessionParam, requireConn
         });
         res.json(result);
     } catch (error) {
-        console.error(`[${req.params.sessionId}] Erro ao apagar status:`, error);
+        logger.error('status.delete_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao apagar status.' });
     }
 });

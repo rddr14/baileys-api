@@ -1,4 +1,5 @@
 const globalDirectory = require('../globalDirectory');
+const directoryDisplayName = require('../directoryDisplayName');
 const { sessions, normalizeUserJid } = require('./state');
 const { findGlobalPushNameFast } = require('./contactsBatch');
 
@@ -21,6 +22,45 @@ function findGlobalPushName(phoneOrJidOrLid, excludeSessionId = null) {
         // Nunca derruba o chamador (rotas de perfil/contatos).
         return null;
     }
+}
+
+/**
+ * EXPRESSÃO ÚNICA de prioridade de leitura (fase 5 — leitura-deterministica).
+ *
+ * Helper oficial reexportado de `src/directoryDisplayName.js` (módulo puro, sem
+ * ciclos) — ver lá a ordem EXATA:
+ * nome manual da sessão → agenda da sessão → CRM da sessão → nome verificado
+ * global → pushName da sessão → pushName global → `null`.
+ *
+ * @returns {string|null}
+ */
+function resolveDisplayName(params = {}) {
+    return directoryDisplayName.resolveDisplayName(params);
+}
+
+// SNAPSHOT das projeções (`addressbook_name`/`verified_name`...) do helper único.
+const { toSessionDirView, toGlobalDirView } = directoryDisplayName;
+
+/**
+ * Linha de `session_contacts` da sessão (TTL filtrado no SQL). Falha de banco
+ * nunca derruba o chamador (rotas de perfil/contatos/grupos).
+ */
+function getSessionDirRow(sessionId, phoneOrJid) {
+    if (!sessionId || !phoneOrJid) return null;
+    try {
+        return globalDirectory.getSessionContact(sessionId, phoneOrJid) || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function toSessionContactView(phoneContact, lidContact) {
+    if (!phoneContact && !lidContact) return null;
+    return {
+        name: phoneContact?.name || lidContact?.name || null,
+        notify: phoneContact?.notify || lidContact?.notify || null,
+        verifiedName: phoneContact?.verifiedName || lidContact?.verifiedName || null
+    };
 }
 
 /**
@@ -64,23 +104,25 @@ async function resolveParticipantIdentity(sessionId, p) {
     }
 
     const cleanPhone = globalDirectory.normalizePhone(phoneJid) || null;
-    const dir = globalDirectory.resolveIdentity(phoneJid || lid);
+    // Leitura determinística (fase 5): `identity` já mescla `identities` +
+    // `session_contacts` da sessão (TTL no SQL) pela ordem única do helper.
+    const dir = globalDirectory.resolveIdentity(phoneJid || lid, { sessionId });
 
     const contactsMap = store?.contacts || {};
     const phoneContact = (phoneJid && contactsMap[phoneJid]) || (cleanPhone && contactsMap[cleanPhone]) || null;
     const lidContact = (lid && contactsMap[lid]) || null;
-    const sessionContact = (phoneContact || lidContact) ? {
-        name: phoneContact?.name || lidContact?.name || null,
-        notify: phoneContact?.notify || lidContact?.notify || null,
-        verifiedName: phoneContact?.verifiedName || lidContact?.verifiedName || null
-    } : null;
+    const sessionContact = toSessionContactView(phoneContact, lidContact);
 
     return {
         id: phoneJid || participant.id,
         jid: phoneJid || participant.id,
         lid: lid || dir?.lid || null,
         phoneNumber: cleanPhone || dir?.phone || null,
-        name: sessionContact?.name || dir?.name || sessionContact?.notify || null,
+        name: resolveDisplayName({
+            sessionContact,
+            sessionDir: toSessionDirView(dir),
+            globalDir: toGlobalDirView(dir)
+        }),
         pushName: sessionContact?.notify || dir?.pushName || sessionContact?.name || dir?.name || null,
         pushname: sessionContact?.notify || dir?.pushName || sessionContact?.name || dir?.name || null,
         verifiedName: sessionContact?.verifiedName || dir?.verifiedName || null,
@@ -96,5 +138,9 @@ async function resolveParticipantIdentity(sessionId, p) {
 
 module.exports = {
     findGlobalPushName,
+    resolveDisplayName,
+    getSessionDirRow,
+    toSessionDirView,
+    toGlobalDirView,
     resolveParticipantIdentity
 };

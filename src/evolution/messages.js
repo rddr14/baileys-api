@@ -3,7 +3,7 @@ const router = express.Router();
 const buttonsRouter = express.Router();
 const { formatJid } = require('../http/jid');
 const { downloadSafeBuffer } = require('../utils/ssrf');
-const { ValidationCollector, toSafeString } = require('../http/validation');
+const { ValidationCollector, toSafeString, hasJidSuffix: hasJidSuffixFn } = require('../http/validation');
 const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, resolveQuotedOption, validateInstanceParam } = require('./shared');
 const { bulkLimiter } = require('../http/rateLimit');
@@ -208,9 +208,13 @@ router.post('/message/reaction/:instance', validateInstanceParam, requireConnect
     try {
         const { reaction, key } = req.body || {};
         // P2-1: JID obtido de `key.remoteJid` ou `number` normalizado (sem null).
+        // P3-1B (Q-5): JIDs `@lid` (e outros sufixos) são preservados em vez de
+        // virarem `@s.whatsapp.net` — a reação é feita sobre mensagem existente.
         const v = new ValidationCollector('Informe "key" ou "number".');
         const keyJid = v.optionalString('remoteJid', key?.remoteJid);
-        const jid = keyJid || formatJid(req.body?.number);
+        const hasJidSuffix = typeof req.body?.number === 'string' && hasJidSuffixFn(req.body.number);
+        const jid = keyJid
+            || (hasJidSuffix ? toSafeString(req.body.number) : formatJid(req.body?.number));
         if (!jid) {
             v.details.push({ field: 'number', message: 'Informe "key" ou "number".' });
             return v.respond(res);

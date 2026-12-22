@@ -1,8 +1,9 @@
 const { isJidBroadcast, isJidNewsletter } = require('@whiskeysockets/baileys');
 const path = require('path');
 const { createBoundedCache, createSweepTimer } = require('../utils/memoryCache');
+const { getDataDir } = require('../utils/dataDir');
 
-const BASE_DIR = path.join(__dirname, '..', '..');
+const BASE_DIR = getDataDir();
 const GROUP_CACHE_TTL_MS = 5 * 60 * 1000;
 const GROUP_CACHE_MAX_ENTRIES = Number(process.env.GROUP_CACHE_MAX_ENTRIES) || 500;
 const STORE_SAVE_DEBOUNCE_MS = 30000;

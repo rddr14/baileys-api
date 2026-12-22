@@ -2,6 +2,7 @@ const axios = require('axios');
 const { getWebhook, getWebhookSecret, buildWebhookHeaders } = require('./persistence');
 const { assertSafeWebhookUrl } = require('../utils/ssrf');
 const { createWebhookQueue } = require('./webhookQueue');
+const { createWebhookOutbox } = require('./webhookOutbox');
 const { logger } = require('../utils/logger');
 
 // P1-3: logs de webhook não expõem URL completa (pode conter token/segredo na
@@ -57,15 +58,97 @@ async function dispatchWebhookItem(item, signal) {
     await postWebhook(item.url, item.payload, item.headers, { signal });
 }
 
+// Outbox persistente (P3-3D): só grava em SQLite quando WEBHOOK_OUTBOX_ENABLED=true.
+// Desabilitado (default) → record()/markAttempt()/moveToDlq() são no-ops e o
+// comportamento é idêntico à fila em memória da P1-2.
+const outbox = createWebhookOutbox({ logger });
+
 // Fila única do processo: concorrência limitada, retry com backoff+jitter,
 // timeout por tentativa e métricas em memória (P1-2).
 const queue = createWebhookQueue({ dispatch: dispatchWebhookItem });
 
 /**
+ * Constrói o item de fila já associado ao outbox. Garante que:
+ * - cada tentativa falha incrementa `attempts` no SQLite;
+ * - entrega confirmada remove o evento (`markDelivered`);
+ * - ao esgotar as tentativas (retries) ou em falha permanente após persistido,
+ *   o evento vai para a DLQ (`moveToDlq`) em vez de sumir.
+ * Quando o outbox está desabilitado os métodos são no-ops.
+ */
+function buildQueueItem(base) {
+    const outboxId = outbox.record({
+        sessionId: base.sessionId,
+        event: base.event,
+        url: base.url,
+        payload: base.payload,
+        headers: base.headers
+    });
+    const item = { ...base, outboxId };
+    if (outboxId) {
+        item.onAttemptFailed = (error) => outbox.markAttempt(outboxId, error);
+    }
+    return item;
+}
+
+/**
+ * Aplica o resultado final de um item persistido ao outbox. Chamado pelo
+ * `onSettled` global da fila. Itens não persistidos (`outboxId` ausente) são
+ * ignorados. Nunca lança.
+ */
+function settleOutbox(item, result) {
+    if (!item || !item.outboxId) return;
+    try {
+        if (result && result.delivered) {
+            outbox.markDelivered(item.outboxId);
+            return;
+        }
+        // Falha definitiva: esgotou retries ou erro permanente. O contador de
+        // tentativas já foi incrementado por `onAttemptFailed`; move para DLQ.
+        outbox.moveToDlq(item.outboxId, result && result.error ? 'retries_exhausted' : 'failed');
+    } catch (err) {
+        logger.error('webhook.outbox_settle_failed', { error: err.message });
+    }
+}
+
+queue.onSettled = (item, result) => settleOutbox(item, result);
+
+/**
+ * Reenfileira eventos pendentes persistidos (via restart). Idempotente em
+ * relação ao outbox: cada item carrega seu `outboxId` e é reconciliado no
+ * settle. Itens com `attempts` >= `maxAttempts` vão direto para a DLQ.
+ * Retorna o número de eventos reenfileirados.
+ */
+function replayOutbox() {
+    if (!outbox.enabled) return 0;
+    const pending = outbox.loadPending();
+    let replayed = 0;
+    for (const row of pending) {
+        if (Number(row.attempts) >= outbox.maxAttempts) {
+            outbox.moveToDlq(row.outboxId, 'retries_exhausted');
+            continue;
+        }
+        const item = {
+            sessionId: row.sessionId,
+            event: row.event,
+            url: row.url,
+            payload: row.payload,
+            headers: row.headers,
+            outboxId: row.outboxId,
+            onAttemptFailed: (error) => outbox.markAttempt(row.outboxId, error)
+        };
+        const res = queue.enqueue(item);
+        if (res.ok) replayed += 1;
+        else outbox.moveToDlq(row.outboxId, res.reason || 'enqueue_failed');
+    }
+    return replayed;
+}
+
+/**
  * Enfileira o webhook da sessão (assíncrono, sem bloquear o loop do Baileys).
  * Mantém payload, headers e assinatura originais; a validação anti-SSRF continua
- * em `postWebhook`. Resolve `true` se entregue, `false` em falha/descarte; nunca
- * rejeita — o envio segue em segundo plano mesmo após a resolução.
+ * em `postWebhook`. Quando o outbox está ligado, o evento é persistido ANTES do
+ * enfileiramento e removido somente após entrega confirmada. Resolve `true` se
+ * entregue, `false` em falha/descarte; nunca rejeita.
  */
 async function sendWebhook(sessionId, event, data) {
     const url = getWebhook(sessionId);
@@ -82,7 +165,7 @@ async function sendWebhook(sessionId, event, data) {
             settled = true;
             resolve(value);
         };
-        const res = queue.enqueue({
+        const item = buildQueueItem({
             sessionId,
             event,
             url,
@@ -90,7 +173,13 @@ async function sendWebhook(sessionId, event, data) {
             headers,
             onSettled: (result) => resolveOnce(Boolean(result && result.delivered))
         });
-        if (!res.ok) resolveOnce(false);
+        const res = queue.enqueue(item);
+        if (!res.ok) {
+            // Não entrou na fila (fila cheia/parada): remove do outbox para não
+            // reprocessar indefinidamente em restarts futuros.
+            if (item.outboxId) outbox.markDelivered(item.outboxId);
+            resolveOnce(false);
+        }
     });
 
     if (delivered) {
@@ -111,13 +200,21 @@ function resetWebhookMetrics(sessionId) {
     return true;
 }
 
-// Encerra a fila no shutdown (P1-1): cancela retries (timers unref) e para de despachar.
+// Encerra a fila no shutdown (P1-1): cancela retries (timers unref) e para de
+// despachar. P3-3D: após parar a fila, faz checkpoint+close do outbox SQLite
+// (WAL). Idempotente; sem outbox habilitado é no-op.
 function shutdownWebhookQueue() {
-    return queue.stop();
+    const result = queue.stop();
+    try { outbox.close(); } catch (err) {
+        logger.error('webhook.outbox_close_failed', { error: err.message });
+    }
+    return result;
 }
 
 // Limpa metrics/counters de uma sessão excluída definitivamente (evita leak).
+// P3-3D: também remove eventos pendentes/DLQ do outbox da sessão.
 function clearWebhookSession(sessionId) {
+    try { outbox.forgetSession(sessionId); } catch (_) {}
     return queue.forgetSession(sessionId);
 }
 
@@ -127,5 +224,6 @@ module.exports = {
     getWebhookMetrics,
     resetWebhookMetrics,
     shutdownWebhookQueue,
-    clearWebhookSession
+    clearWebhookSession,
+    replayOutbox
 };

@@ -7,7 +7,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
-const ROOT = path.join(__dirname, '..');
+const _ROOT = path.join(__dirname, '..');
 
 // =====================================================================
 // REGRA CRÍTICA DE SEGURANÇA
@@ -39,6 +39,8 @@ const globalDirectoryMock = {
         const normalized = String(value).trim().toLowerCase();
         return !normalized || ['você', 'sem nome', '-', 'null', 'undefined'].includes(normalized);
     },
+    isSelfContamination() { return false; },
+    getSessionContact() { return null; },
     recordLidMapping() {},
     resolvePhoneFromLid() { return null; },
     resolveLidFromPhone() { return null; },

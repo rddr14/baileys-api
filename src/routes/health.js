@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const express = require('express');
 const { buildMetricsSnapshot } = require('../http/metrics');
 
@@ -49,7 +50,68 @@ function buildLivenessBody({ isShuttingDown = false, apiKeyRequired = false, now
     };
 }
 
+/**
+ * Readiness público (montado em `/ready` por `src/app.js`, P3-2C).
+ *
+ * Verifica prontidão operacional para receber tráfego:
+ *   1. não está em desligamento;
+ *   2. `UPLOADS_DIR` existe e é acessível para leitura/escrita (`R_OK|W_OK`);
+ *   3. os SQLites respondem (`SELECT 1`) — por padrão o `globalDirectory`.
+ *
+ * Dependências injetáveis facilitam testes e evitam ciclo (`app` -> `whatsapp`).
+ * Nunca lança: falhas viram `checks.*.ok = false` e HTTP 503 pelo chamador.
+ *
+ * Corpo: `{ success, status, checks: { shutdown, uploads, sqlite }, timestamp }`.
+ * `status` = `"ready"` | `"not_ready"`; nunca expõe caminhos, chunks ou secrets.
+ */
+function buildReadinessBody(options = {}) {
+    const {
+        isShuttingDown = false,
+        uploadsDir,
+        checkUploads,
+        checkSqlite,
+        now = Date.now()
+    } = options;
+
+    const shutting = Boolean(isShuttingDown);
+    const checks = {
+        shutdown: { ok: !shutting },
+        uploads: { ok: false },
+        sqlite: { ok: false }
+    };
+
+    if (!shutting) {
+        try {
+            const accessed = typeof checkUploads === 'function'
+                ? Boolean(checkUploads(uploadsDir))
+                : (() => {
+                    if (!uploadsDir) return false;
+                    fs.accessSync(uploadsDir, fs.constants.R_OK | fs.constants.W_OK);
+                    return true;
+                })();
+            checks.uploads.ok = accessed;
+        } catch (_) {
+            checks.uploads.ok = false;
+        }
+
+        try {
+            checks.sqlite.ok = typeof checkSqlite === 'function' ? Boolean(checkSqlite()) : false;
+        } catch (_) {
+            checks.sqlite.ok = false;
+        }
+    }
+
+    const ready = !shutting && checks.uploads.ok && checks.sqlite.ok;
+    return {
+        success: ready,
+        status: ready ? 'ready' : 'not_ready',
+        checks,
+        timestamp: new Date(now).toISOString()
+    };
+}
+
 module.exports = {
     createHealthRouter,
-    buildLivenessBody
+    buildLivenessBody,
+    buildReadinessBody
 };

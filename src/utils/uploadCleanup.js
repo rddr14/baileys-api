@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { logger } = require('./logger');
 
 const DEFAULT_ORPHAN_TTL_MS = 60 * 60 * 1000; // 1 hora
 
@@ -38,7 +39,7 @@ function safeUnlink(filePath) {
         return true;
     } catch (err) {
         if (err && err.code !== 'ENOENT') {
-            console.warn(`[uploads] Falha ao remover ${filePath}: ${err.message}`);
+            logger.warn('uploads.unlink_failed', { filePath, error: err.message });
         }
         return false;
     }
@@ -81,9 +82,9 @@ function startUploadsGc({ dir = getUploadsDir(), intervalMs = 15 * 60 * 1000 } =
     const run = () => {
         try {
             const { removed } = cleanupOrphanUploads({ dir });
-            if (removed.length) console.log(`[uploads] GC removeu ${removed.length} arquivo(s) órfão(s).`);
+            if (removed.length) logger.info('uploads.gc_removed', { count: removed.length });
         } catch (err) {
-            console.warn(`[uploads] GC falhou: ${err.message}`);
+            logger.warn('uploads.gc_failed', { error: err.message });
         }
     };
     run();

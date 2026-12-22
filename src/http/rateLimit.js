@@ -90,13 +90,13 @@ function buildOptions(presetName) {
  * `options.overrides` permite injetar `store`/`limit`/`windowMs` em testes.
  */
 function createRateLimiter(presetName = 'session', overrides = {}) {
-    const { preset, max, windowMs } = buildOptions(presetName);
+    const { max, windowMs } = buildOptions(presetName);
     return rateLimit({
         windowMs: overrides.windowMs || windowMs,
         limit: overrides.limit || max,
         standardHeaders: 'draft-7',
         legacyHeaders: false,
-        keyGenerator: (req, res) => ipKeyGenerator(req.ip || req.socket?.remoteAddress || '', 56),
+        keyGenerator: (req) => ipKeyGenerator(req.ip || req.socket?.remoteAddress || '', 56),
         handler: overrides.handler || rateLimitExceededHandler,
         skipSuccessfulRequests: Boolean(overrides.skipSuccessfulRequests),
         skip: overrides.skip || (() => false),

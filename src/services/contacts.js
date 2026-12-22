@@ -12,7 +12,14 @@
  * recebe `check` e `store` já disponíveis e devolve um objeto neutro. Cada
  * adaptador continua responsável pelas chamadas específicas (foto, recado) e
  * pelo formato de resposta de sua API.
+ *
+ * Fase 5 (leitura-deterministica): o nome exibido sai SOMENTE do helper único
+ * `resolveDisplayName` (`src/directoryDisplayName.js`, reexportado por
+ * `whatsapp/identities.js`), com `session_contacts` da sessão (TTL no SQL) e
+ * sem cascata paralela de prioridade.
  */
+
+const { resolveDisplayName, toSessionDirView, toGlobalDirView } = require('../directoryDisplayName');
 
 /** Último pushName de uma mensagem recebida (!fromMe) no histórico do chat. */
 function lastInboundPushName(messagesForJid) {
@@ -24,14 +31,24 @@ function lastInboundPushName(messagesForJid) {
     return null;
 }
 
+/**
+ * Nome MANUAL do contato em memória (`contacts[].name`).
+ *
+ * Fase 5: `notify` (pushName) NÃO entra aqui — ele ocupa o slot próprio da
+ * ordem única (`sessionContact.notify`). O `notify` só vale como fallback
+ * legado de exibição quando não existe `name` (ver `resolveStoreName`).
+ */
+function resolveContactManualName(contact) {
+    return contact?.name || null;
+}
+
 /** Nome "de exibição" a partir do store (contacts → chats). */
 function resolveStoreName(store, jid, cleanNumber) {
     const contact = store?.contacts?.[jid] || (cleanNumber ? store?.contacts?.[cleanNumber] : null);
-    if (contact && (contact.name || contact.notify || contact.verifiedName)) {
-        return contact.name || contact.notify || contact.verifiedName;
-    }
+    const manual = resolveContactManualName(contact);
+    if (manual) return manual;
     const chat = store?.chats?.[jid];
-    if (chat) return chat.name || chat.pushName || null;
+    if (chat) return chat.name || null;
     return null;
 }
 
@@ -42,10 +59,14 @@ function resolveStoreName(store, jid, cleanNumber) {
  *
  * Retrocompatível: `cleanNumber` é opcional (chamadas com 2 argumentos).
  */
-function resolveStorePushName(store, jid, cleanNumber) {
+function resolveStoreNotify(store, jid, cleanNumber) {
     const contact = store?.contacts?.[jid]
         || (cleanNumber ? store?.contacts?.[cleanNumber] : null);
-    let pushName = contact?.notify || null;
+    return contact?.notify || null;
+}
+
+function resolveStorePushName(store, jid, cleanNumber) {
+    let pushName = resolveStoreNotify(store, jid, cleanNumber);
     if (!pushName && cleanNumber) {
         pushName = store?.contacts?.[cleanNumber]?.notify || null;
     }
@@ -63,14 +84,14 @@ function resolveStorePushName(store, jid, cleanNumber) {
  * @param {string} cleanNumber dígitos normalizados do número consultado
  * @returns {{ jid, name, pushName, lid, identity, contact }}
  */
-function resolveContactIdentity(whatsapp, store, check, cleanNumber) {
+function resolveContactIdentity(whatsapp, store, check, cleanNumber, options = {}) {
     const jid = check?.jid;
     const normalizedNumber = cleanNumber || null;
     const contact = store?.contacts?.[jid]
         || (normalizedNumber ? store?.contacts?.[normalizedNumber] : null)
         || null;
 
-    const name = resolveStoreName(store, jid, cleanNumber);
+    const notify = resolveStoreNotify(store, jid, cleanNumber);
 
     let pushName = resolveStorePushName(store, jid, cleanNumber);
     if (!pushName && typeof whatsapp?.findGlobalPushName === 'function') {
@@ -78,13 +99,29 @@ function resolveContactIdentity(whatsapp, store, check, cleanNumber) {
     }
 
     const directory = whatsapp?.globalDirectory;
-    const identity = directory && typeof directory.resolveIdentity === 'function'
-        ? (directory.resolveIdentity(jid) || directory.resolveIdentity(cleanNumber) || null)
+    const hasDirectory = directory && typeof directory.resolveIdentity === 'function';
+    const sessionId = options?.sessionId || null;
+    const identity = hasDirectory
+        ? (sessionId
+            ? (directory.resolveIdentity(jid, { sessionId })
+                || directory.resolveIdentity(cleanNumber, { sessionId })
+                || null)
+            : (directory.resolveIdentity(jid) || directory.resolveIdentity(cleanNumber) || null))
         : null;
+
+    // Fase 5: ordem ÚNICA de nomes (sem cascata paralela store → diretório).
+    // `identity` já é o snapshot mesclado da sessão (`session_contacts` + TTL +
+    // fatos globais); a store em memória entra só nos slots `name`/`notify`.
+    // `resolveStoreName` preserva o contrato legado contacts.name → chats.name.
+    const name = resolveDisplayName({
+        sessionContact: { name: resolveStoreName(store, jid, cleanNumber), notify },
+        sessionDir: hasDirectory ? toSessionDirView(identity) : null,
+        globalDir: hasDirectory ? toGlobalDirView(identity) : null
+    });
 
     return {
         jid,
-        name: name || identity?.name || pushName || null,
+        name,
         pushName: pushName || identity?.pushName || name || null,
         lid: check?.lid || contact?.lid || identity?.lid || null,
         identity,
@@ -95,6 +132,7 @@ function resolveContactIdentity(whatsapp, store, check, cleanNumber) {
 module.exports = {
     lastInboundPushName,
     resolveStoreName,
+    resolveStoreNotify,
     resolveStorePushName,
     resolveContactIdentity
 };

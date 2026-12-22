@@ -3,6 +3,8 @@ const router = express.Router();
 const { whatsapp, requireConnection, validateInstanceParam } = require('./shared');
 const { ValidationCollector, sendInvalid } = require('../http/validation');
 const { groupParticipantsMaxItems } = require('../http/validationLimits');
+const { paginate } = require('../whatsapp/contactsBatch');
+const { logger } = require('../utils/logger');
 
 // ==========================================
 // GRUPOS (Evolution Compat)
@@ -33,7 +35,10 @@ router.get('/group/fetchAllGroups/:instance', validateInstanceParam, requireConn
         }
 
         const includeParticipants = req.query.getParticipants === 'true';
-        const list = await Promise.all(Object.values(groupsObj).map(async (g) => {
+        // P3-2B: paginação opcional aplicada ANTES de resolver participantes
+        // (evita trabalho desnecessário); sem `limit` → comportamento atual.
+        const page = paginate(Object.values(groupsObj), { limit: req.query.limit, offset: req.query.offset });
+        const list = await Promise.all(page.map(async (g) => {
             let participants;
             if (includeParticipants) {
                 participants = await Promise.all(
@@ -53,7 +58,7 @@ router.get('/group/fetchAllGroups/:instance', validateInstanceParam, requireConn
 
         res.json(list);
     } catch (e) {
-        console.error('Erro em fetchAllGroups:', e);
+        logger.error('evolution.groups.fetch_failed', { instance: req.params.instance, error: e.message });
         res.status(500).json({ error: e.message });
     }
 });
@@ -79,7 +84,7 @@ router.get('/group/participants/:instance', validateInstanceParam, requireConnec
 
         res.json({ participants });
     } catch (e) {
-        console.error('Erro em group/participants:', e);
+        logger.error('evolution.groups.participants_failed', { instance: req.params.instance, error: e.message });
         res.status(500).json({ error: e.message, participants: [] });
     }
 });
@@ -118,7 +123,7 @@ router.post('/group/updateParticipant/:instance', validateInstanceParam, require
         const result = await sock.groupParticipantsUpdate(groupJid, jids, action);
         res.json(result);
     } catch (e) {
-        console.error('Erro em updateParticipant:', e);
+        logger.error('evolution.groups.update_participant_failed', { instance: req.params.instance, error: e.message });
         res.status(500).json({ status: 'ERROR', message: e.message });
     }
 });

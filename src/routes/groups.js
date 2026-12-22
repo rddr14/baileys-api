@@ -4,6 +4,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { ValidationCollector, sendInvalid } = require('../http/validation');
 const { groupParticipantsMaxItems } = require('../http/validationLimits');
+const { paginate } = require('../whatsapp/contactsBatch');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -39,7 +40,8 @@ router.get('/:sessionId/groups', validateSessionParam, requireConnection, async 
                 size: 0
             }));
         }
-        res.json({ success: true, groups });
+        // P3-2B: paginação opcional (sem `limit` → lista completa).
+        res.json({ success: true, groups: paginate(groups, { limit: req.query.limit, offset: req.query.offset }) });
     } catch (error) {
         res.status(500).json({ error: 'Erro ao listar grupos.', detail: error.message });
     }

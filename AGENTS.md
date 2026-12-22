@@ -11,10 +11,10 @@ Regras curtas e obrigatórias para qualquer agente que trabalhe neste repositór
 - **Proibido** criar dependências circulares entre módulos.
 - Preservar a ordem de registro das rotas Express ao mover código.
 
-## Refatoração (P00)
+## Contratos
 
-- É **PROIBIDO** alterar regras de negócio, contratos HTTP, códigos de status, formatos de payload ou nomes de funções exportadas.
-- Refatoração é movimentação de código com comportamento idêntico (Strangler Fig), não reescrita.
+- É **PROIBIDO** alterar regras de negócio, contratos HTTP, códigos de status, formatos de payload ou nomes de funções exportadas sem atualização explícita dos testes de contrato.
+- Refatorações devem manter comportamento idêntico e preservar os snapshots em `tests/snapshots/contracts.json`.
 
 ## Documentação
 
@@ -22,9 +22,8 @@ Regras curtas e obrigatórias para qualquer agente que trabalhe neste repositór
 
 ## Validação obrigatória
 
-- Antes de concluir qualquer fase, executar `/validar-fase`
-  (ou `npm run test:contract` + `node --check`).
+- Antes de concluir qualquer tarefa, executar `npm run ci`.
 
 ## Nunca commitar
 
-- `.db`, `.db-wal`, `.db-shm`, `.env`, `*.bak*`, `webhooks.json` ou `uploads/*`.
+- `.db`, `.db-wal`, `.db-shm`, `.env`, `*.bak*`, `webhooks.json`, `session_settings.json` ou `uploads/*`.

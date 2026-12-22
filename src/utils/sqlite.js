@@ -3,7 +3,8 @@
 /**
  * Higiene de conexões SQLite (P1-1).
  *
- * - `applyStandardPragmas(db)`: WAL + synchronous NORMAL + busy_timeout (5s).
+ * - `applyStandardPragmas(db)`: WAL + synchronous NORMAL + busy_timeout (5s)
+ *   + foreign_keys ON (P2 — schema-isolamento).
  * - `checkpointAndClose(db)`: `wal_checkpoint(TRUNCATE)` seguido de `close()`,
  *   tolerando bancos já fechados ou erros de I/O (nunca lança).
  *
@@ -23,6 +24,12 @@ function isDbOpen(db) {
  */
 function applyStandardPragmas(db, { busyTimeoutMs = BUSY_TIMEOUT_MS } = {}) {
     if (!isDbOpen(db) || typeof db.pragma !== 'function') return false;
+
+    // P2 (schema-isolamento): integridade referencial (session_contacts ->
+    // identities com ON DELETE CASCADE). O SQLite aplica por conexão.
+    try {
+        db.pragma('foreign_keys = ON');
+    } catch (_) {}
 
     try {
         db.pragma(`busy_timeout = ${Number(busyTimeoutMs) || BUSY_TIMEOUT_MS}`);

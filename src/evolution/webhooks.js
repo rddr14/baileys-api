@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { whatsapp, validateInstanceParam } = require('./shared');
+const { assertSafeWebhookUrl } = require('../utils/ssrf');
 
 // ==========================================
 // 2. WEBHOOK CONFIG (Evolution Compat)

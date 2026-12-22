@@ -13,7 +13,7 @@
  *
  * `res.json` só serializa `status`/`error`/`code`/`details`, então clientes que
  * validam apenas `error` (ou apenas o status code) continuam compatíveis; o
- * campo `status` mantém o contrato da camada Evolution (`EvolutionApiService.php`).
+ * campo `status` mantém o contrato da camada Evolution (compatibilidade Evolution API v2).
  */
 
 const values = require('./validationValues');
@@ -77,9 +77,13 @@ class ValidationCollector {
         return this.details.length > 0;
     }
 
-    /** `null`/`undefined`/vazio → erro; senão retorna a string segura. */
-    requireTarget(field, raw, message) {
-        const norm = values.normalizeTarget(raw);
+    /**
+     * `null`/`undefined`/vazio → erro; senão retorna a string segura.
+     * `allowJid: true` (P3-1B) preserva JIDs completos (`@lid`, `@g.us`, ...)
+     * em operações sobre mensagens/chats já existentes.
+     */
+    requireTarget(field, raw, message, { allowJid = false } = {}) {
+        const norm = values.normalizeTarget(raw, { allowJid });
         if (!norm) this.details.push(detail(field, message || 'obrigatório e com formato válido (somente números ou JID).'));
         return norm;
     }

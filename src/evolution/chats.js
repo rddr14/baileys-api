@@ -5,7 +5,7 @@ const { ValidationCollector, normalizeTargetList, toSafeString } = require('../h
 const { delayLimits } = require('../http/validationLimits');
 const { whatsapp, requireConnection, resolveJid, validateInstanceParam } = require('./shared');
 const { handleFindContacts } = require('./findContactsHelper');
-const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { buildContactResolver, paginate } = require('../whatsapp/contactsBatch');
 const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 const { createContext } = require('../services/context');
 const contactIdentity = require('../services/contacts');
@@ -42,7 +42,7 @@ router.post('/chat/whatsappNumbers/:instance', validateInstanceParam, requireCon
                 }
 
                 // P2-3: cascata de nome/pushName concentrada em services/contacts.
-                const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, clean);
+                const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, clean, { sessionId: instance });
 
                 results.push({
                     jid: jid,
@@ -145,7 +145,10 @@ router.post('/chat/findChats/:instance', validateInstanceParam, requireConnectio
         const store = whatsapp.getStore(instance);
         const chatList = Object.values(store.chats || {});
         // P1-3: pushName resolvido em LOTE (índice em memória) — sem O(n²).
-        const resolver = buildContactResolver(chatList.map((c) => c?.id).filter(Boolean));
+        const resolver = buildContactResolver(
+            chatList.map((c) => c?.id).filter(Boolean),
+            { sessionId: instance, store }
+        );
         const chats = chatList.map(c => {
             const jid = c.id;
             const msgs = store.messages?.[jid] || [];
@@ -175,7 +178,10 @@ router.post('/chat/findChats/:instance', validateInstanceParam, requireConnectio
                 } : null
             };
         });
-        res.json(chats);
+        // P3-2B: paginação opcional (query ou body); sem `limit` → comportamento atual.
+        const limit = req.query.limit !== undefined ? req.query.limit : (req.body || {}).limit;
+        const offset = req.query.offset !== undefined ? req.query.offset : (req.body || {}).offset;
+        res.json(paginate(chats, { limit, offset }));
     } catch (e) {
         res.status(500).json({ status: 'ERROR', message: e.message });
     }

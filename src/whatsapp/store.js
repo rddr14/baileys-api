@@ -10,32 +10,11 @@ const {
 const { markMessageDelivered } = require('./deliveryAck');
 const { getPersistedLabels, savePersistedLabels, getPersistedLabelAssocs, savePersistedLabelAssocs, applyLabelAssociation } = require('./persistence');
 const { sendWebhook } = require('./webhooks');
-const { indexLidPair, indexGroupParticipants, mergeContact, rememberPushName } = require('./contacts');
+const { indexLidPair, indexGroupParticipants, mergeContact, rememberPushName, syncFullAgenda, reconcileFullAgenda } = require('./contacts');
+const { onContactsUpsert } = require('./contactsBatch');
 const { recordStatusMessage, recordStatusReceipt } = require('./statuses');
+const { buildMessageIndex, pushMessageWithLimit, applyMessageUpdate, getMessageById } = require('./storeIndex');
 const { logger } = require('../utils/logger');
-
-function pushMessageWithLimit(store, msg) {
-    const jid = msg?.key?.remoteJid;
-    if (!jid || isIgnoredJid(jid)) return false;
-
-    if (!store.messages[jid]) store.messages[jid] = [];
-    const list = store.messages[jid];
-    const msgId = msg.key?.id;
-
-    if (msgId) {
-        const existingIndex = list.findIndex((item) => item.key?.id === msgId);
-        if (existingIndex !== -1) {
-            list[existingIndex] = msg;
-            return true;
-        }
-    }
-
-    list.push(msg);
-    if (list.length > MAX_MESSAGES_PER_CHAT) {
-        list.splice(0, list.length - MAX_MESSAGES_PER_CHAT);
-    }
-    return true;
-}
 
 function bindLabelEvents(ev, store, sessionId) {
     ev.on('labels.edit', (label) => {
@@ -84,15 +63,25 @@ function createStore(sessionId, authDb) {
     let dirty = false;
     let saveTimer = null;
 
+    const persistSnapshot = () => {
+        try {
+            authDb.saveStoreSnapshot(store);
+        } catch (err) {
+            logger.error('store.snapshot_failed', { sessionId, error: err.message });
+        }
+    };
+
     const store = {
         _sessionId: sessionId,
         chats: snapshot.chats || {},
         contacts: snapshot.contacts || {},
         messages: snapshot.messages || {},
+        messageIndex: new Map(),
         statuses: [],
         statusReceipts: {},
         labels: getPersistedLabels(sessionId),
         labelAssocs: getPersistedLabelAssocs(sessionId),
+        isDirty: () => dirty,
         flushSave: () => {
             if (saveTimer) {
                 clearTimeout(saveTimer);
@@ -100,31 +89,27 @@ function createStore(sessionId, authDb) {
             }
             if (!dirty || !authDb) return;
             dirty = false;
-            try {
-                authDb.saveStoreSnapshot(store);
-            } catch (err) {
-                logger.error('store.snapshot_failed', { sessionId, error: err.message });
-            }
+            persistSnapshot();
         },
         scheduleStoreSave: () => {
+            if (!authDb) return;
+            // Já há um snapshot pendente e o estado está sujo: nada a fazer.
+            // Isso evita re-armar o timer a cada evento e reescrever em vão.
+            if (dirty && saveTimer) return;
             dirty = true;
-            if (saveTimer || !authDb) return;
+            if (saveTimer) return;
             saveTimer = setTimeout(() => {
                 saveTimer = null;
                 if (!dirty) return;
                 dirty = false;
-                try {
-                    authDb.saveStoreSnapshot(store);
-                } catch (err) {
-                    logger.error('store.snapshot_failed', { sessionId, error: err.message });
-                }
+                persistSnapshot();
             }, STORE_SAVE_DEBOUNCE_MS);
             if (typeof saveTimer.unref === 'function') {
                 saveTimer.unref();
             }
         },
         bind: (ev) => {
-            ev.on('messaging-history.set', ({ chats, contacts, messages, lidPnMappings }) => {
+            ev.on('messaging-history.set', ({ chats, contacts, messages, lidPnMappings, isLatest }) => {
                 let changed = false;
                 for (const m of (lidPnMappings || [])) {
                     if (m) globalDirectory.recordLidMapping(m.lid || m.lidJid, m.pn || m.pnJid || m.phoneNumber);
@@ -135,9 +120,13 @@ function createStore(sessionId, authDb) {
                         changed = true;
                     }
                 }
-                for (const contact of (contacts || [])) {
-                    if (mergeContact(store, contact)) changed = true;
-                }
+                // Fase 4: histórico = sync da agenda com UUID por sessão (a primeira
+                // instância de uma sessão descarta a agenda antiga) + reconciliação
+                // no último chunk (`isLatest === true`).
+                const result = syncFullAgenda(store, contacts || [], { reset: isLatest !== true });
+                if (result?.written) changed = true;
+                // Chunk final do histórico: reconciliação do lote em andamento.
+                if (isLatest === true && reconcileFullAgenda(store)?.written) changed = true;
                 for (const msg of (messages || [])) {
                     if (pushMessageWithLimit(store, msg)) changed = true;
                     if (rememberPushName(store, msg)) changed = true;
@@ -192,11 +181,15 @@ function createStore(sessionId, authDb) {
                         markMessageDelivered(sessionId, msgId);
                     }
 
-                    if (jid && store.messages[jid]) {
-                        const index = store.messages[jid].findIndex(msg => msg.key?.id === msgId);
-                        if (index !== -1) {
-                            Object.assign(store.messages[jid][index], update.update);
+                    if (jid && msgId) {
+                        if (applyMessageUpdate(store, jid, msgId, update.update)) {
                             changed = true;
+                        } else if (store.messages[jid]) {
+                            const index = store.messages[jid].findIndex(msg => msg.key?.id === msgId);
+                            if (index !== -1) {
+                                Object.assign(store.messages[jid][index], update.update);
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -255,6 +248,16 @@ function createStore(sessionId, authDb) {
                 if (changed) store.scheduleStoreSave();
             });
 
+            // Fase 4: `contacts.set` = sync COMPLETO da agenda (UUID por sessão +
+            // reconciliação no fim). `contacts.upsert`/`contacts.update` = merges
+            // incrementais da agenda, sem reconciliação.
+            ev.on('contacts.set', (payload) => {
+                const result = syncFullAgenda(store, payload?.contacts || [], { reset: true });
+                if (!result || !result.written) return;
+                onContactsUpsert(sessionId);
+                store.scheduleStoreSave();
+            });
+
             ev.on('contacts.upsert', (newContacts) => {
                 let changed = false;
                 for (const contact of (newContacts || [])) {
@@ -262,6 +265,8 @@ function createStore(sessionId, authDb) {
                         changed = true;
                     }
                 }
+                // P3-2B: invalida o cache curto `jid -> pushName` (contactsBatch).
+                if (changed) onContactsUpsert(sessionId);
                 if (changed) store.scheduleStoreSave();
             });
 
@@ -273,6 +278,13 @@ function createStore(sessionId, authDb) {
                     }
                 }
                 if (changed) store.scheduleStoreSave();
+            });
+
+            // Fase 4: fim do sync completo (AppState/contatos) → reconciliação do
+            // lote em andamento (só se ele gravou ao menos 1 contato válido).
+            ev.on('contacts.changed', () => {
+                const result = reconcileFullAgenda(store);
+                if (result?.written) store.scheduleStoreSave();
             });
 
             ev.on('lid-mapping.update', (mappings) => {
@@ -308,6 +320,10 @@ function createStore(sessionId, authDb) {
         }
     };
 
+    // Índice msgId -> msg por chat: elimina a busca linear em getMessage e nas
+    // atualizações. Construído a partir do snapshot já podado.
+    buildMessageIndex(store);
+
     // Backfill: sincroniza contatos já salvos na sessão para o diretório global
     const seenContactIds = new Set();
     let contactsSynced = 0;
@@ -336,5 +352,6 @@ function createStore(sessionId, authDb) {
 
 module.exports = {
     pushMessageWithLimit,
+    getMessageById,
     createStore
 };

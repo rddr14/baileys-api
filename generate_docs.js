@@ -16,19 +16,19 @@ const endpointsData = [
         body: null,
         response: [
             {
-                name: "quark_vendas2",
-                instanceName: "quark_vendas2",
-                token: "quark_vendas2",
+                name: "minha_instancia",
+                instanceName: "minha_instancia",
+                token: "minha_instancia",
                 connectionStatus: "open",
-                ownerJid: "556196829335@s.whatsapp.net",
-                profileName: "Quarkgps",
+                ownerJid: "5511999999999@s.whatsapp.net",
+                profileName: "Minha Empresa",
                 profilePicUrl: null,
                 buttonMode: "smart_fallback",
                 alwaysOnline: false,
                 instance: {
-                    instanceName: "quark_vendas2",
-                    owner: "556196829335@s.whatsapp.net",
-                    profileName: "Quarkgps",
+                    instanceName: "minha_instancia",
+                    owner: "5511999999999@s.whatsapp.net",
+                    profileName: "Minha Empresa",
                     profilePictureUrl: null,
                     state: "open",
                     status: "open"
@@ -72,13 +72,13 @@ const endpointsData = [
         summary: "Conectar e obter QR Code",
         description: "Inicia a conexão da instância com os servidores do WhatsApp e retorna a string e imagem Base64 do QR Code para leitura.",
         headers: { "Content-Type": "application/json" },
-        pathParams: [{ name: "instance", description: "Nome identificador da instância (ex: quark_vendas2)" }],
+        pathParams: [{ name: "instance", description: "Nome identificador da instância (ex: minha_instancia)" }],
         body: null,
         response: {
             base64: "data:image/png;base64,iVBORw0KGgo...",
             qrcode: "data:image/png;base64,iVBORw0KGgo...",
             instance: {
-                instanceName: "quark_vendas2",
+                instanceName: "minha_instancia",
                 state: "qrcode"
             }
         }
@@ -95,7 +95,7 @@ const endpointsData = [
         body: null,
         response: {
             instance: {
-                instanceName: "quark_vendas2",
+                instanceName: "minha_instancia",
                 state: "open"
             }
         }
@@ -239,7 +239,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             text: "Olá! Como podemos ajudar você hoje?",
             delay: 1200,
             quoted: {
@@ -250,7 +250,7 @@ const endpointsData = [
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0CA1234567890ABCDEF"
             },
@@ -272,10 +272,10 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
-            title: "Fatura QuarkGPS Disponível",
-            description: "Olá Evanderson! Sua fatura no valor de R$ 99,90 já está disponível para pagamento.",
-            footer: "Atendimento QuarkGPS",
+            number: "5511999999999",
+            title: "Fatura Minha Empresa Disponível",
+            description: "Olá João! Sua fatura no valor de R$ 99,90 já está disponível para pagamento.",
+            footer: "Atendimento Minha Empresa",
             protectionMode: "smart_fallback",
             buttons: [
                 {
@@ -286,7 +286,7 @@ const endpointsData = [
                 {
                     type: "url",
                     displayText: "Ver Fatura Online",
-                    url: "https://financeiro.quarkgps.com/fatura/12345"
+                    url: "https://webhook.example.com/fatura/12345"
                 },
                 {
                     type: "reply",
@@ -297,7 +297,7 @@ const endpointsData = [
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0FF8899AABBCCDDEEFF"
             }
@@ -314,7 +314,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "sessionId", description: "ID da sessão" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             title: "Fatura em Aberto • Pix",
             body: "Utilize o botão abaixo para copiar o código Pix:",
             footer: "Pagamento com baixa automática",
@@ -326,7 +326,7 @@ const endpointsData = [
             modeUsed: "smart_fallback",
             fallbackTimeoutMs: 12000,
             messageId: "3EB0FF8899AABBCCDDEEFF",
-            resolvedJid: "556191748140@s.whatsapp.net"
+            resolvedJid: "5511999999999@s.whatsapp.net"
         }
     },
     {
@@ -340,22 +340,22 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             mediatype: "document",
             mimetype: "application/pdf",
             caption: "Segue a sua fatura detalhada em anexo.",
             media: "https://meusite.com/arquivos/fatura_12345.pdf",
-            fileName: "Fatura_QuarkGPS.pdf"
+            fileName: "Fatura_Exemplo.pdf"
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0CC9988776655443322"
             },
             message: {
                 documentMessage: {
-                    title: "Fatura_QuarkGPS.pdf"
+                    title: "Fatura_Exemplo.pdf"
                 }
             }
         }
@@ -371,13 +371,13 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             audio: "https://meusite.com/audios/mensagem_boas_vindas.mp3",
             delay: 1500
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0DD1122334455667788"
             },
@@ -399,18 +399,18 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             contact: [
                 {
-                    fullName: "Suporte Técnico QuarkGPS",
-                    wuid: "556198775247",
-                    phoneNumber: "+55 61 9877-5247"
+                    fullName: "Suporte Técnico",
+                    wuid: "5511988887777",
+                    phoneNumber: "+55 11 98888-7777"
                 }
             ]
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0AA9988776655443311"
             }
@@ -427,15 +427,15 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
-            name: "Sede QuarkGPS",
+            number: "5511999999999",
+            name: "Sede da Empresa",
             address: "Brasília - DF, Brasil",
             latitude: -15.7942,
             longitude: -47.8822
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0BB1122334455667799"
             }
@@ -452,7 +452,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             name: "Como você avalia nosso atendimento?",
             values: [
                 "Excelente 🌟",
@@ -464,7 +464,7 @@ const endpointsData = [
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0EE1122334455667700"
             }
@@ -482,7 +482,7 @@ const endpointsData = [
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: false,
                 id: "AC0194EA5636AC624A511CA447832E25"
             },
@@ -503,19 +503,135 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             message: {
                 key: {
-                    remoteJid: "556191748140@s.whatsapp.net",
+                    remoteJid: "5511999999999@s.whatsapp.net",
                     id: "AC0194EA5636AC624A511CA447832E25"
                 }
             }
         },
         response: {
             key: {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 fromMe: true,
                 id: "3EB0FF112233445566"
+            }
+        }
+    },
+    {
+        category: "Envio de Mensagens",
+        id: "send-sticker",
+        method: "POST",
+        path: "/message/sendSticker/{instance}",
+        tag: "Evolution Compat",
+        summary: "Enviar sticker (figurinha)",
+        description: "Envia uma figurinha via URL externa (com proteção anti-SSRF estrita) ou base64. Na API nativa, utilize POST /api/{sessionId}/messages/sticker (campo media ou base64).",
+        headers: { "Content-Type": "application/json" },
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            number: "5511999999999",
+            sticker: "https://exemplo.com/sticker.webp"
+        },
+        response: {
+            key: {
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true,
+                id: "3EB0STK123456"
+            }
+        }
+    },
+    {
+        category: "Envio de Mensagens",
+        id: "send-ptv",
+        method: "POST",
+        path: "/message/sendPtv/{instance}",
+        tag: "Evolution Compat",
+        summary: "Enviar vídeo redondo (PTV)",
+        description: "Envia um recado em vídeo redondo (Push-To-Video) via URL externa (com proteção anti-SSRF estrita) ou base64. Na API nativa, utilize POST /api/{sessionId}/messages/ptv.",
+        headers: { "Content-Type": "application/json" },
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            number: "5511999999999",
+            video: "https://exemplo.com/recado.mp4"
+        },
+        response: {
+            key: {
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true,
+                id: "3EB0PTV123456"
+            }
+        }
+    },
+    {
+        category: "Envio de Mensagens",
+        id: "get-poll-vote",
+        method: "POST",
+        path: "/message/getPollVote/{instance}",
+        tag: "Evolution Compat",
+        summary: "Consultar votos agregados de enquete",
+        description: "Retorna os votos agregados de uma enquete armazenada no cache/store da sessão. Na API nativa, utilize POST /api/{sessionId}/messages/poll-votes.",
+        headers: { "Content-Type": "application/json" },
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            messageId: "3EB0EE1122334455667700"
+        },
+        response: {
+            votes: [
+                { name: "Segunda", voters: ["5511999999999@s.whatsapp.net"] }
+            ]
+        }
+    },
+    {
+        category: "Envio de Mensagens",
+        id: "update-message",
+        method: "POST",
+        path: "/chat/updateMessage/{instance}",
+        tag: "Evolution Compat",
+        summary: "Editar mensagem enviada",
+        description: "Edita o texto de uma mensagem já enviada pela sessão. Na API nativa, utilize POST /api/{sessionId}/messages/edit.",
+        headers: { "Content-Type": "application/json" },
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            number: "5511999999999",
+            key: {
+                id: "3EB0CA1234567890ABCDEF",
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true
+            },
+            text: "Texto atualizado"
+        },
+        response: {
+            key: {
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true,
+                id: "3EB0EDIT123456"
+            }
+        }
+    },
+    {
+        category: "Envio de Mensagens",
+        id: "delete-message-for-everyone",
+        method: "POST",
+        path: "/chat/deleteMessageForEveryone/{instance}",
+        tag: "Evolution Compat",
+        summary: "Apagar mensagem para todos",
+        description: "Revoga (apaga para todos) uma mensagem enviada pela sessão. Na API nativa, utilize POST /api/{sessionId}/messages/delete.",
+        headers: { "Content-Type": "application/json" },
+        pathParams: [{ name: "instance", description: "Nome da instância" }],
+        body: {
+            number: "5511999999999",
+            key: {
+                id: "3EB0CA1234567890ABCDEF",
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true
+            }
+        },
+        response: {
+            key: {
+                remoteJid: "5511999999999@s.whatsapp.net",
+                fromMe: true,
+                id: "3EB0DEL123456"
             }
         }
     },
@@ -533,17 +649,17 @@ const endpointsData = [
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
             where: {
-                number: "5561991748140"
+                number: "5511999999999"
             }
         },
         response: [
             {
-                id: "556191748140@s.whatsapp.net",
-                remoteJid: "556191748140@s.whatsapp.net",
-                number: "556191748140",
-                name: "Evanderson Pimentel",
-                pushName: "Evanderson Pimentel",
-                pushname: "Evanderson Pimentel",
+                id: "5511999999999@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
+                number: "5511999999999",
+                name: "João Silva",
+                pushName: "João Silva",
+                pushname: "João Silva",
                 verifiedName: null,
                 lid: "256538430161035@lid"
             }
@@ -560,16 +676,16 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            numbers: ["5561991748140", "5511999999999"]
+            numbers: ["5511999999999", "5511999999999"]
         },
         response: [
             {
-                jid: "556191748140@s.whatsapp.net",
+                jid: "5511999999999@s.whatsapp.net",
                 exists: true,
-                number: "5561991748140",
-                name: "Evanderson Pimentel",
-                pushName: "Evanderson Pimentel",
-                pushname: "Evanderson Pimentel",
+                number: "5511999999999",
+                name: "João Silva",
+                pushName: "João Silva",
+                pushname: "João Silva",
                 lid: "256538430161035@lid"
             }
         ]
@@ -584,16 +700,16 @@ const endpointsData = [
         description: "Retorna a existência do número, nome da agenda, pushName público, recado/status e a URL direta da Foto de Perfil em alta definição.",
         pathParams: [
             { name: "sessionId", description: "Identificador da sessão/instância" },
-            { name: "phone", description: "Número de telefone com DDI e DDD (ex: 5561991748140)" }
+            { name: "phone", description: "Número de telefone com DDI e DDD (ex: 5511999999999)" }
         ],
         body: null,
         response: {
             exists: true,
-            jid: "556191748140@s.whatsapp.net",
-            number: "5561991748140",
-            name: "Evanderson Pimentel",
-            pushName: "Evanderson Pimentel",
-            pushname: "Evanderson Pimentel",
+            jid: "5511999999999@s.whatsapp.net",
+            number: "5511999999999",
+            name: "João Silva",
+            pushName: "João Silva",
+            pushname: "João Silva",
             status: "Disponível",
             profilePicUrl: "https://pps.whatsapp.net/v/t61.24694-24/...",
             lid: null
@@ -619,11 +735,11 @@ const endpointsData = [
             count: 1,
             contacts: [
                 {
-                    id: "556191748140@s.whatsapp.net",
-                    number: "556191748140",
-                    name: "Evanderson Pimentel",
-                    pushName: "Evanderson Pimentel",
-                    pushname: "Evanderson Pimentel"
+                    id: "5511999999999@s.whatsapp.net",
+                    number: "5511999999999",
+                    name: "João Silva",
+                    pushName: "João Silva",
+                    pushname: "João Silva"
                 }
             ]
         }
@@ -639,16 +755,16 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "556191748140",
+            number: "5511999999999",
             name: "Gordinho",
-            pushName: "Evanderson Pimentel"
+            pushName: "João Silva"
         },
         response: {
             status: "SUCCESS",
             contact: {
-                id: "556191748140@s.whatsapp.net",
+                id: "5511999999999@s.whatsapp.net",
                 name: "Gordinho",
-                notify: "Evanderson Pimentel"
+                notify: "João Silva"
             }
         }
     },
@@ -685,14 +801,14 @@ const endpointsData = [
         body: {},
         response: [
             {
-                remoteJid: "556191748140@s.whatsapp.net",
+                remoteJid: "5511999999999@s.whatsapp.net",
                 remoteJidAlt: null,
-                name: "Evanderson Pimentel",
-                pushName: "Evanderson Pimentel",
+                name: "João Silva",
+                pushName: "João Silva",
                 isSaved: true,
                 lastMessage: {
                     messageTimestamp: 1787870700,
-                    pushName: "Evanderson Pimentel",
+                    pushName: "João Silva",
                     message: {
                         conversation: "Tudo bem por aí?"
                     }
@@ -713,7 +829,7 @@ const endpointsData = [
         body: {
             where: {
                 key: {
-                    remoteJid: "556191748140@s.whatsapp.net"
+                    remoteJid: "5511999999999@s.whatsapp.net"
                 }
             },
             options: {
@@ -725,12 +841,12 @@ const endpointsData = [
                 records: [
                     {
                         key: {
-                            remoteJid: "556191748140@s.whatsapp.net",
+                            remoteJid: "5511999999999@s.whatsapp.net",
                             fromMe: true,
                             id: "AC0194EA5636AC624A511CA447832E25"
                         },
                         messageTimestamp: 1787870700,
-                        pushName: "Quarkgps",
+                        pushName: "Minha Empresa",
                         message: {
                             conversation: "Olá!"
                         }
@@ -752,7 +868,7 @@ const endpointsData = [
         body: {
             readMessages: [
                 {
-                    remoteJid: "556191748140@s.whatsapp.net",
+                    remoteJid: "5511999999999@s.whatsapp.net",
                     id: "AC0194EA5636AC624A511CA447832E25"
                 }
             ]
@@ -772,7 +888,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            chat: "556191748140@s.whatsapp.net"
+            chat: "5511999999999@s.whatsapp.net"
         },
         response: {
             status: "SUCCESS"
@@ -789,7 +905,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             presence: "composing",
             delay: 2000
         },
@@ -810,7 +926,7 @@ const endpointsData = [
         body: {
             message: {
                 key: {
-                    remoteJid: "556191748140@s.whatsapp.net",
+                    remoteJid: "5511999999999@s.whatsapp.net",
                     id: "AC0194EA5636AC624A511CA447832E25"
                 }
             }
@@ -832,7 +948,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140"
+            number: "5511999999999"
         },
         response: {
             profilePictureUrl: "https://pps.whatsapp.net/v/t61.24694-24/..."
@@ -854,8 +970,8 @@ const endpointsData = [
         response: [
             {
                 id: "120363431549216760@g.us",
-                subject: "Grupo Vendas QuarkGPS",
-                owner: "556195654825@s.whatsapp.net",
+                subject: "Grupo Vendas Exemplo",
+                owner: "5511988887777@s.whatsapp.net",
                 creation: 1711200000,
                 size: 28,
                 participants: []
@@ -876,8 +992,8 @@ const endpointsData = [
         response: {
             participants: [
                 {
-                    id: "556191748140@s.whatsapp.net",
-                    phoneNumber: "556191748140",
+                    id: "5511999999999@s.whatsapp.net",
+                    phoneNumber: "5511999999999",
                     admin: "admin"
                 }
             ]
@@ -896,12 +1012,12 @@ const endpointsData = [
         body: {
             groupJid: "120363431549216760@g.us",
             action: "add",
-            participants: ["5561991748140"]
+            participants: ["5511999999999"]
         },
         response: [
             {
                 status: "200",
-                jid: "556191748140@s.whatsapp.net"
+                jid: "5511999999999@s.whatsapp.net"
             }
         ]
     },
@@ -941,7 +1057,7 @@ const endpointsData = [
         headers: { "Content-Type": "application/json" },
         pathParams: [{ name: "instance", description: "Nome da instância" }],
         body: {
-            number: "5561991748140",
+            number: "5511999999999",
             labelId: "1",
             action: "add"
         },
@@ -1074,7 +1190,7 @@ const endpointsData = [
             statuses: [
                 {
                     id: "3EB0A1B2C3D4",
-                    participant: "5561991748140@s.whatsapp.net",
+                    participant: "5511999999999@s.whatsapp.net",
                     fromMe: false,
                     pushName: "João Silva",
                     timestamp: 1764179714,
@@ -1096,7 +1212,7 @@ const endpointsData = [
         pathParams: [{ name: "sessionId", description: "ID da sessão" }],
         body: {
             messageId: "3EB0A1B2C3D4",
-            participant: "5561991748140"
+            participant: "5511999999999"
         },
         response: {
             success: true,
@@ -1114,7 +1230,7 @@ const endpointsData = [
         pathParams: [{ name: "sessionId", description: "ID da sessão" }],
         body: {
             messageId: "3EB0A1B2C3D4",
-            participant: "5561991748140",
+            participant: "5511999999999",
             emoji: "🔥"
         },
         response: {
@@ -1198,11 +1314,11 @@ const endpointsData = [
         description: "Consulta o recado (About) da própria sessão ou de um número informado.",
         pathParams: [{ name: "sessionId", description: "ID da sessão" }],
         body: {
-            phone: "5561991748140"
+            phone: "5511999999999"
         },
         response: {
             success: true,
-            jid: "5561991748140@s.whatsapp.net",
+            jid: "5511999999999@s.whatsapp.net",
             status: "Disponível",
             setAt: "2026-11-26T12:00:00.000Z"
         }
@@ -1245,7 +1361,7 @@ const endpointsData = [
         body: null,
         response: {
             enabled: true,
-            url: "https://novo.quarkgps.com/api/wpp-webhook/router",
+            url: "https://example.com/api/wpp-webhook/router",
             webhook_by_events: false,
             webhook_base64: false,
             events: ["CONNECTION_UPDATE", "MESSAGES_UPSERT", "MESSAGES_UPDATE", "SEND_MESSAGE", "NEW_TOKEN"],
@@ -1265,14 +1381,14 @@ const endpointsData = [
         body: {
             webhook: {
                 enabled: true,
-                url: "https://novo.quarkgps.com/api/wpp-webhook/router"
+                url: "https://example.com/api/wpp-webhook/router"
             }
         },
         response: {
             status: "SUCCESS",
             webhook: {
                 enabled: true,
-                url: "https://novo.quarkgps.com/api/wpp-webhook/router",
+                url: "https://example.com/api/wpp-webhook/router",
                 webhook_by_events: false,
                 webhook_base64: false
             }
@@ -1291,7 +1407,7 @@ const endpointsData = [
         response: {
             event: "message.created",
             atendimento_id: 123,
-            session: "quark_financeiro",
+            session: "sessao_financeiro",
             timestamp: 1787870700000
         }
     },
@@ -1307,8 +1423,8 @@ const endpointsData = [
         body: {
             event: "message.created",
             atendimento_id: 123,
-            session: "quark_financeiro",
-            phone: "5561991748140"
+            session: "sessao_financeiro",
+            phone: "5511999999999"
         },
         response: {
             success: true,
@@ -1328,7 +1444,7 @@ const endpointsData = [
             "x-webhook-secret": "opcional (literal em modo simple ou HMAC-SHA256 hex em modo hmac)"
         },
         body: {
-            sessionId: "quark_vendas2",
+            sessionId: "minha_instancia",
             event: "status.upsert",
             data: {
                 type: "notify",
@@ -1338,7 +1454,7 @@ const endpointsData = [
                             remoteJid: "status@broadcast",
                             fromMe: false,
                             id: "3EB0A1B2C3D4E5F67890",
-                            participant: "5561991748140@s.whatsapp.net",
+                            participant: "5511999999999@s.whatsapp.net",
                             participantAlt: "123456789012345@lid"
                         },
                         messageTimestamp: 1764179714,
@@ -1372,17 +1488,17 @@ const endpointsData = [
             "x-webhook-secret": "opcional (simple ou hmac)"
         },
         body: {
-            sessionId: "quark_vendas2",
+            sessionId: "minha_instancia",
             event: "status.receipt",
             data: {
                 key: {
                     remoteJid: "status@broadcast",
                     id: "3EB0MEUSTATUS12345",
                     fromMe: true,
-                    participant: "5561991748140@s.whatsapp.net"
+                    participant: "5511999999999@s.whatsapp.net"
                 },
                 receipt: {
-                    userJid: "5561991748140@s.whatsapp.net",
+                    userJid: "5511999999999@s.whatsapp.net",
                     receiptTimestamp: 1764179810,
                     readTimestamp: 1764179825
                 }
@@ -1390,6 +1506,67 @@ const endpointsData = [
         },
         response: {
             status: "ok"
+        }
+    },
+
+    // ---------------- OBSERVABILIDADE & SAÚDE ----------------
+    {
+        category: "Observabilidade & Saúde",
+        id: "health-check",
+        method: "GET",
+        path: "/health",
+        tag: "Nativo Baileys",
+        summary: "Liveness check (público)",
+        description: "Verifica se o processo HTTP está ativo (público, sem API key). Retorna HTTP 503 com status 'shutting_down' durante o desligamento gracioso.",
+        body: null,
+        response: {
+            success: true,
+            status: "ok",
+            apiKeyRequired: true,
+            uptimeSec: 120,
+            timestamp: "2026-12-07T09:45:00.000Z"
+        }
+    },
+    {
+        category: "Observabilidade & Saúde",
+        id: "readiness-check",
+        method: "GET",
+        path: "/ready",
+        tag: "Nativo Baileys",
+        summary: "Readiness check (público)",
+        description: "Verifica prontidão operacional para receber tráfego: ausência de shutdown, acesso de leitura/escrita em UPLOADS_DIR e resposta do SQLite (SELECT 1). Retorna 200 'ready' ou 503 'not_ready'.",
+        body: null,
+        response: {
+            success: true,
+            status: "ready",
+            checks: {
+                shutdown: { ok: true },
+                uploads: { ok: true },
+                sqlite: { ok: true }
+            },
+            timestamp: "2026-12-07T09:45:00.000Z"
+        }
+    },
+    {
+        category: "Observabilidade & Saúde",
+        id: "metrics-snapshot",
+        method: "GET",
+        path: "/api/metrics",
+        tag: "Nativo Baileys",
+        summary: "Métricas de observabilidade",
+        description: "Retorna snapshot seguro (sem credenciais ou JIDs) de uptime, memória, sessões por estado, clientes SSE ativos, fila de webhooks e status de uploads.",
+        headers: { "x-api-key": "SUA_API_KEY" },
+        body: null,
+        response: {
+            status: "ok",
+            uptimeSec: 120,
+            pid: 12345,
+            nodeVersion: "v20.18.0",
+            memory: { rssMb: 95.2, heapUsedMb: 42.1, heapTotalMb: 60.0, externalMb: 3.4 },
+            sessions: { total: 2, connected: 2, connecting: 0, disconnected: 0 },
+            sse: { activeClients: 1, pendingTokens: 0 },
+            webhooks: {},
+            uploads: { configured: true, mtimeMs: 1764179800000 }
         }
     }
 ];
@@ -1404,8 +1581,8 @@ function escapeHtml(str) {
 }
 
 function buildHtml() {
-    const defaultBase = "https://baileys.novo.quarkgps.com";
-    const defaultInst = "quark_vendas2";
+    const defaultBase = "http://localhost:3000";
+    const defaultInst = "minha_instancia";
 
     const categories = {};
     endpointsData.forEach(ep => {
@@ -1443,9 +1620,9 @@ function buildHtml() {
     endpointsData.forEach(ep => {
         const displayPath = ep.path.replace('{instance}', `<span class="inst-var">{instance}</span>`)
                                    .replace('{sessionId}', `<span class="inst-var">{sessionId}</span>`)
-                                   .replace('{phone}', '5561991748140');
+                                   .replace('{phone}', '5511999999999');
 
-        const resolvedPath = ep.path.replace('{instance}', defaultInst).replace('{sessionId}', defaultInst).replace('{phone}', '5561991748140').replace('{labelId}', '10');
+        const resolvedPath = ep.path.replace('{instance}', defaultInst).replace('{sessionId}', defaultInst).replace('{phone}', '5511999999999').replace('{labelId}', '10');
 
         let curlCode = `curl -X ${ep.method} "${defaultBase}${resolvedPath}"`;
         if (ep.headers) {
@@ -1686,7 +1863,7 @@ function buildHtml() {
         <div id="regras-evoapi" class="rules-grid">
             <div class="rule-card">
                 <h4>1. Dual-Layer Routing</h4>
-                <p>Use rotas no padrão Evolution API na raiz ou com prefixo <code>/api</code>. O sistema Laravel (<code>EvolutionApiService</code> e <code>BaileysApiService</code>) funciona de forma transparente.</p>
+                <p>Use rotas no padrão Evolution API na raiz ou com prefixo <code>/api</code>. Integrações compatíveis com Evolution API v2 (PHP/Laravel, Node.js, Python, etc.) funcionam de forma transparente.</p>
             </div>
             <div class="rule-card">
                 <h4>2. 9º Dígito (BR) &amp; Desduplicação @lid</h4>
@@ -1715,4 +1892,5 @@ function buildHtml() {
 }
 
 fs.writeFileSync(path.join(__dirname, 'public/docs.html'), buildHtml());
-console.log('Documentação pré-renderizada com sucesso em public/docs.html!');
+// eslint-disable-next-line no-console -- script de build standalone
+console.info('Documentação pré-renderizada com sucesso em public/docs.html!');

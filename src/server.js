@@ -8,7 +8,7 @@ const { getUploadsDir, startUploadsGc } = require('./utils/uploadCleanup');
 const { createGracefulShutdown } = require('./http/shutdown');
 const { sessions, startMemoryCacheSweep, stopMemoryCacheSweep } = require('./whatsapp/state');
 const lifecycle = require('./whatsapp/lifecycle');
-const { shutdownWebhookQueue } = require('./whatsapp/webhooks');
+const { shutdownWebhookQueue, replayOutbox } = require('./whatsapp/webhooks');
 const { logger } = require('./utils/logger');
 
 const PORT = process.env.PORT || 3000;
@@ -29,6 +29,15 @@ logProductionApiKeyStatus();
 warnIfCorsUnconfigured();
 
 const app = createApp();
+
+// P3-3D: reenfileira webhooks pendentes persistidos no outbox (restart). No-op
+// quando WEBHOOK_OUTBOX_ENABLED não está ligado.
+try {
+    const replayed = replayOutbox();
+    if (replayed > 0) logger.info('webhook.outbox_replayed', { count: replayed });
+} catch (err) {
+    logger.error('webhook.outbox_replay_failed', { error: err.message });
+}
 
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));

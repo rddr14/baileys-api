@@ -1,428 +1,432 @@
 # baileys-api
 
-API REST em **Node.js 20** construída sobre [`@whiskeysockets/baileys`](https://github.com/WhiskeySockets/Baileys),
-com **duas camadas de compatibilidade**:
+API REST multi-sessão para WhatsApp baseada em `@whiskeysockets/baileys` v7, Express 5 e SQLite WAL — leve, sem dependência de Postgres ou Redis, com dupla camada de endpoints (API Nativa + compatibilidade Evolution API v2), painel web e foco em segurança para produção.
 
-- **API nativa Baileys** — rotas `/api/:sessionId/...` para controle total de sessões,
-  mensagens, mídia, botões interativos, grupos, etiquetas, catálogo, status/stories e
-  diretório global de contatos.
-- **Camada de compatibilidade Evolution API v2** — rotas como
-  `/message/sendText/:instance` e `/group/fetchAllGroups/:instance`, atendidas **com ou
-  sem** o prefixo `/api`, permitindo que serviços PHP/Laravel (`EvolutionApiService.php`,
-  `BaileysApiService.php`) funcionem sem alteração.
+[![Node.js 20 LTS](https://img.shields.io/badge/Node.js-20%20LTS-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Baileys v7](https://img.shields.io/badge/Baileys-v7-25D366?logo=whatsapp&logoColor=white)](https://github.com/WhiskeySockets/Baileys)
+[![Express 5](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](https://expressjs.com/)
+[![SQLite WAL](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
 
-O projeto passou pelas fases **P00** (Strangler Fig, modularização sem mudar contrato),
-**P0** (segurança de identificadores/secrets, anti-SSRF, limites e CORS),
-**P1** (P1-1 SQLite WAL + shutdown gracioso, **P1-2 fila de webhooks**, P1-3
-observabilidade/logs) e **P2** (P2-1 validação de borda, P2-2 segurança perimetral/rate
-limit/cache, P2-3 Service Layer). Este documento reflete o estado atual do código.
-
-> 🔐 **Segurança/LGPD:** este repositório **nunca** versiona `.env`, `.db`/WAL, secrets de
-> webhook, `uploads/` nem dados pessoais. Os exemplos abaixo usam valores fictícios.
+[Início Rápido](#início-rápido-2-minutos) · [Exemplos](#exemplos-práticos-curl) · [Webhooks](#webhooks--assinatura-hmac) · [Documentação da API](#referência-rápida-de-endpoints) · [Docker](#produção-pm2--docker) · [Segurança](#arquitetura--segurança)
 
 ---
 
-## Índice
+## Principais Recursos
 
-1. [Visão geral e arquitetura](#1-visão-geral-e-arquitetura)
-2. [Estrutura modular](#2-estrutura-modular)
-3. [Variáveis de ambiente](#3-variáveis-de-ambiente)
-4. [Segurança implementada](#4-segurança-implementada)
-5. [Estabilidade e observabilidade](#5-estabilidade-e-observabilidade)
-6. [Execução local](#6-execução-local)
-7. [Produção com PM2](#7-produção-com-pm2)
-8. [Docker](#8-docker)
-9. [Testes e qualidade](#9-testes-e-qualidade)
-10. [Referência rápida de endpoints](#10-referência-rápida-de-endpoints)
-11. [Operação do servidor](#11-operação-do-servidor)
+- **Multi-sessão leve com SQLite WAL:** persistência de autenticação, histórico e metadados em disco sem necessidade de Postgres, Redis ou filas externas.
+- **Dupla camada de API:**
+  - **API Nativa** em `/api/:sessionId/...` (**78 rotas**).
+  - **Compatibilidade Evolution API v2** com ou sem prefixo `/api` (**46 rotas**).
+- **Painel web e documentação interativa:** interface visual em `/` e Swagger/OpenAPI interativo em `/docs`.
+- **Botões interativos Pix / 2FA (`cta_copy`):** envio com proteção e modos `smart_fallback`, `dual`, `text_only` e `button_only`.
+- **Agenda global de contatos isolada por sessão:** precedência determinística `manual > crm > agenda > vcard`, resolução LID ↔ PN e limpeza por TTL.
+- **Fila de webhooks resiliente:** concorrência limitada, retry com backoff exponencial + jitter, assinatura `HMAC-SHA256` e modo **Outbox/DLQ persistente** em SQLite (opcional).
+- **Segurança pronta para produção:** postura fail-closed, API key escopada por sessão, validação em 3 camadas de `sessionId`, proteção anti-SSRF, rate limit, Helmet seletivo e SSE com token efêmero de uso único.
 
 ---
 
-## 1. Visão geral e arquitetura
+## Início Rápido (2 minutos)
 
-```mermaid
-graph TD
-  client[Cliente: PHP/Laravel, Painel web, cURL] -->|HTTP| app[src/app.js]
-  server[src/server.js<br/>bootstrap] --> app
-  server -->|listen + auto-connect| pm2[PM2 / Docker]
-
-  app --> mw["Middlewares globais<br/>requestId · helmet · CORS · JSON/urlencoded · multer-errors"]
-  app --> pub["Públicos<br/>/health · /docs · public/"]
-  app --> gate["Gate ÚNICO apiKeyAuth<br/>(src/http/mounts.js)"]
-  gate --> value["Espelhos de raiz P0-1<br/>valueRoutes"]
-  gate --> native["/api → src/routes/*"]
-  gate --> evo["/ e /api → src/evolution/*"]
-
-  native --> services[src/services/*<br/>messaging · presence · contacts · context]
-  evo --> services
-  native --> fac["src/whatsapp.js (fachada)"]
-  evo --> fac
-  fac --> wa[src/whatsapp/*<br/>connection · lifecycle · store · webhooks · persistence]
-  services --> wa
-  wa --> sqlite[(SQLite WAL<br/>auth_info_*.db · global_directory.db)]
-  wa --> files[(JSON atômico<br/>webhooks · settings · labels)]
-  wa --> queue[[Fila de webhooks<br/>concorrência · retry · métricas]]
-  queue -->|HTTP + HMAC| dest[Destino do webhook]
-  native --> http[src/http/*<br/>helpers compartilhados]
-  evo --> http
-```
-
-**Princípios arquiteturais:**
-
-- **Gate único de autenticação** (`src/http/mounts.js`): `apiKeyAuth` roda uma única vez
-  por requisição, protegendo nativas, Evolution e espelhos de raiz. As exceções com auth
-  própria são o stream SSE e `POST /api/sse-token`.
-- **`app.js` separado de `server.js`**: o app é testável sem `listen`/auto-conexão.
-- **Service Layer** (`src/services/*`, sem estado e com dependência injetada) concentra a
-  regra comum de envio/presença/identidade; rotas e Evolution viram **adaptadores de
-  transporte** finos. Fluxo unidirecional `routes|evolution → services → builtins`.
-- **Sem dependências circulares** entre módulos (validado por `npm run check:cycles`).
-
----
-
-## 2. Estrutura modular
-
-```
-src/
-├── server.js            # bootstrap: .env, avisos, createApp, auto-connect, GC, shutdown
-├── app.js               # composição Express (CORS, helmet, JSON limit, /health, /docs)
-├── apiKeyAuth.js        # API key (fail-closed em produção)
-├── routes.js            # agregador nativo (ordem histórica exata)
-├── evolutionRoutes.js   # agregador Evolution (ordem histórica exata)
-├── whatsapp.js          # fachada que reexporta src/whatsapp/*
-├── sqliteAuthState.js   # auth state em SQLite (WAL)
-├── globalDirectory.js   # diretório global de contatos (SQLite WAL)
-├── globalDirectorySchema.js
-│
-├── http/                # infraestrutura HTTP sem domínio
-│   ├── mounts.js · middlewares.js · uploads.js · sessionUrlGuard.js
-│   ├── cors.js · securityHeaders.js · rateLimit.js · requestContext.js
-│   ├── sseClients.js · sseTokens.js · shutdown.js · metrics.js
-│   ├── jid.js · validation.js · validationValues.js · validationLimits.js
-│   └── buttons.js · messagePreview.js
-│
-├── routes/              # API nativa (/api/*)  — 73 rotas
-│   ├── sessions.js · chats.js · chatsSaveDevice.js · messages.js
-│   ├── messagesButtons.js · presence.js · groups.js · labels.js
-│   ├── catalog.js · statuses.js · directory.js · sse.js · health.js
-│   └── valueRoutes.js
-│
-├── evolution/           # compatibilidade Evolution v2 — 41 rotas
-│   ├── instances.js · webhooks.js · messages.js · sendButtons.js
-│   ├── chats.js · findContactsHelper.js · findMessages.js
-│   ├── groups.js · labels.js · statuses.js · shared.js · valueRoutes.js
-│
-├── services/            # Service Layer (P2-3), sem estado
-│   ├── context.js · messaging.js · presence.js · contacts.js
-│
-├── whatsapp/            # domínio Baileys
-│   ├── connection.js · connectionHandler.js · lifecycle.js · state.js
-│   ├── store.js · persistence.js · deliveryAck.js
-│   ├── contacts.js · contactsBatch.js · identities.js · messages.js
-│   ├── statuses.js · statusOperations.js · profileStatus.js
-│   └── webhooks.js · webhookQueue.js · webhookQueueHelpers.js · webhookQueueMetrics.js
-│
-└── utils/               # utilidades sem dependência de domínio
-    ├── logger.js · memoryCache.js · atomicWrite.js · sqlite.js
-    ├── ssrf.js · uploadCleanup.js · sessionId.js · onWhatsAppCache.js
-```
-
-> Detalhamento por arquivo (responsabilidades, exports e regras de dependência) em
-> [`docs/ai/SYSTEM_MAP.md`](docs/ai/SYSTEM_MAP.md).
-
-**Limite de tamanho (AGENTS.md):** máximo alvo de **350 linhas** por arquivo em `src/`
-(a exceção histórica aprovada é `globalDirectory.js`). Ao mover rotas, **preserve a ordem
-de registro** — ela faz parte do contrato HTTP (garantido pelo snapshot em `tests/`).
-
----
-
-## 3. Variáveis de ambiente
-
-Fonte da verdade: `src/**` (lidas em runtime) + `.env.example`. Copie o exemplo e ajuste:
+### Opção A: Docker Compose
 
 ```bash
 cp .env.example .env
+# Edite API_KEYS e CORS_ORIGINS no .env
+docker compose up -d
 ```
 
-**Obrigatoriedade:** em `NODE_ENV=production` são **efetivamente obrigatórias**
-`API_KEYS` (ou `API_KEY`) e recomenda-se `CORS_ORIGINS`. Em dev/teste a API funciona sem
-essas chaves. Todas as demais têm padrão seguro.
-
-### 3.1 Aplicação e ambiente
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `PORT` | não | `3000` | Porta HTTP do app e do painel. |
-| `NODE_ENV` | recomendado | `development` | `production` ativa auth fail-closed, CORS restritivo e log JSON; `test` desativa GC de uploads. |
-| `JSON_BODY_LIMIT` | não | `25mb` | Limite de corpo JSON/urlencoded (compatível com base64 da Evolution). |
-| `TRUST_PROXY` | não | vazio | `trust proxy` do Express para IP real (rate limit). `true`=1 hop, número=N hops, texto=sub-redes (ex.: `loopback`). |
-| `UPLOADS_DIR` | não | `./uploads` | Diretório de uploads temporários. |
-
-### 3.2 Autenticação e CORS
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `API_KEYS` | **sim (prod)** | vazio | API keys aceitas (CSV). Headers `x-api-key`, `apikey` ou `Authorization: Bearer`. |
-| `API_KEY` | alias | vazio | Alias legado (CSV) somado a `API_KEYS`. |
-| `CORS_ORIGINS` | **sim (prod)** | vazio | Origens exatas permitidas (CSV). Sem lista em produção: só same-origin; demais bloqueadas. |
-
-### 3.3 Webhooks
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `WEBHOOK_FALLBACK_ENABLED` | não | `false` | Ativa webhook de fallback para sessões **sem** webhook próprio. |
-| `WEBHOOK_FALLBACK_URL` | não | `http://localhost:8000/api/whatsapp/webhook` | URL do fallback. |
-| `WEBHOOK_URL` | não | vazio | Alias legado de fallback (usado se `WEBHOOK_FALLBACK_URL` vazio). |
-| `WEBHOOK_SECRET` | não | vazio | Secret global (vazio = sem assinatura). Sobrescrevível por sessão em `webhooks.json`. |
-| `WEBHOOK_SECRET_MODE` | não | `simple` | `simple` (secret literal) ou `hmac` (HMAC-SHA256 hex do corpo). |
-| `WEBHOOK_SECRET_HEADER` | não | `x-webhook-secret` | Header que carrega o secret/assinatura. |
-| `WEBHOOK_ALLOWED_HOSTS` | não | vazio | Hosts/IPs privados/loopback permitidos para webhooks (CSV, case-insensitive). Metadata de cloud é **sempre** bloqueada. |
-| `WEBHOOK_MAX_CONCURRENCY` | não | `8` | Envios simultâneos máximos. |
-| `WEBHOOK_MAX_QUEUE_SIZE` | não | `500` | Itens pendentes em memória; excedeu → descarte (`dropped`). |
-| `WEBHOOK_TIMEOUT_MS` | não | `10000` | Timeout por tentativa (AbortController). |
-| `WEBHOOK_MAX_RETRIES` | não | `3` | Tentativas extras (só erros transitórios). |
-| `WEBHOOK_RETRY_BASE_MS` | não | `1000` | Base do backoff exponencial + jitter (0–30%, teto 30s). |
-
-### 3.4 Segurança P0-2 (SSRF, upload, disco)
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `MEDIA_DOWNLOAD_MAX_BYTES` | não | `52428800` (50MB) | Tamanho máximo de mídia baixada por URL externa. |
-| `MEDIA_DOWNLOAD_TIMEOUT_MS` | não | `20000` | Timeout de download externo (modo estrito anti-SSRF). |
-| `UPLOAD_MAX_BYTES` | não | `52428800` (50MB) | Limite de arquivo no multer (acima → HTTP 413). |
-| `UPLOAD_ORPHAN_TTL_MS` | não | `3600000` (1h) | Idade mínima para o GC remover órfãos de `uploads/`. |
-
-### 3.5 Limites de borda e lotes (P2-1)
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `TYPING_DELAY_MIN_MS` / `TYPING_DELAY_MAX_MS` | não | `0` / `15000` | Faixa do `typingDelay`/`delay` de digitação. |
-| `PRESENCE_DURATION_MIN_MS` / `PRESENCE_DURATION_MAX_MS` | não | `0` / `15000` | Faixa de `duration` de presença. |
-| `DIRECTORY_SYNC_MAX_ITEMS` | não | `5000` | Lote máximo em `/directory/sync-crm` (acima → 400 `BATCH_TOO_LARGE`). |
-| `GROUP_PARTICIPANTS_MAX_ITEMS` | não | `1000` | Lote máximo de `participants` em grupos. |
-
-### 3.6 Rate limit, SSE e cache (P2-2)
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `RATE_LIMIT_AUTH_WINDOW_MS` / `RATE_LIMIT_AUTH_MAX` | não | `60000` / `30` | Janela e teto por IP para `sse-token`/auth. |
-| `RATE_LIMIT_SESSION_WINDOW_MS` / `RATE_LIMIT_SESSION_MAX` | não | `60000` / `30` | Criar/resetar/deletar sessão e logout. |
-| `RATE_LIMIT_BULK_WINDOW_MS` / `RATE_LIMIT_BULK_MAX` | não | `60000` / `120` | Envios/disparos em massa. |
-| `RATE_LIMIT_SYNC_WINDOW_MS` / `RATE_LIMIT_SYNC_MAX` | não | `60000` / `30` | `/directory/sync-crm`. |
-| `SSE_MAX_CLIENTS` | não | `50` | Conexões SSE simultâneas (excedeu → 429). |
-| `ONWHATSAPP_CACHE_TTL_MS` | não | `900000` (15min) | TTL do cache de `onWhatsApp`. |
-| `ONWHATSAPP_CACHE_MAX_ENTRIES` | não | `5000` | Teto de entradas (LRU) do mesmo cache. |
-
-### 3.7 Observabilidade, botões, boot e memória
-
-| Variável | Obrigatória | Padrão | Função |
-|---|---|---|---|
-| `LOG_LEVEL` | não | `info` | `debug`/`info`/`warn`/`error`/`silent` do logger estruturado. |
-| `LOG_FORMAT` | não | `json` em prod, `text` fora | `json` (linha única) ou `text`. |
-| `WA_LOG_LEVEL` | não | `error` | Nível do logger interno do Baileys. |
-| `GROUP_CACHE_MAX_ENTRIES` | não | `500` | Cap do cache de grupos por sessão (TTL 5min). |
-| `PUSHNAME_INDEX_MAX_ENTRIES` | não | `50000` | Cap do índice em memória `jid → pushName`. |
-| `BUTTONS_MODE` | não | `smart_fallback` | Modo global de botões: `smart_fallback`/`dual`/`text_only`/`button_only`. |
-| `BUTTONS_FALLBACK_TIMEOUT_MS` | não | `12000` | Espera pelo 2º check antes do fallback em texto. |
-| `BOOT_CONNECT_CONCURRENCY` | não | `2` (máx. 3) | Sessões conectadas em paralelo no boot. |
-| `BOOT_CONNECT_STAGGER_MS` | não | `750` | Intervalo entre lotes de auto-conexão. |
-| `RECONNECT_MAX_ATTEMPTS` | não | `8` | Tentativas de reconexão por sessão antes de desistir. |
-
-> Tabela completa e comentada em [`.env.example`](.env.example).
-
----
-
-## 4. Segurança implementada
-
-- **Validação de `sessionId`/`instance`** (`utils/sessionId.js`): regex
-  `^[a-zA-Z0-9_-]{1,64}$`. Defesa em **três camadas** — guard de URL no agregador
-  (`http/sessionUrlGuard.js`), validação no handler (`http/middlewares.js`) e no domínio
-  (SQLite, labels, contenção de caminho via `resolveInsideBase`). Identificador inválido →
-  HTTP 400 sem stacktrace e sem tocar no filesystem (bloqueia path traversal/`%2e`).
-- **Auth fail-closed em produção** (`apiKeyAuth.js`): sem `API_KEYS`/`API_KEY` em
-  `NODE_ENV=production`, as rotas de API respondem **HTTP 503** e o boot loga erro crítico.
-  Comparação de chave em tempo constante (`timingSafeEqual`).
-- **Token SSE** (`http/sseTokens.js` + `routes/sse.js`): `POST /api/sse-token` emite token
-  de 32 bytes, **uso único**, TTL 60s. O stream aceita header de API key **ou**
-  `?sseToken=`; a API key permanente **nunca** é aceita na query.
-- **Anti-SSRF** (`utils/ssrf.js`): só `http(s)`, DNS resolvido e **todos** os IPs validados
-  (IPv4/IPv6/IPv4-mapped). Metadata de cloud sempre bloqueada; loopback/privados liberados
-  em webhooks só via `WEBHOOK_ALLOWED_HOSTS`. Downloads externos com redirects manuais
-  revalidados (até 3), timeout e limite de tamanho.
-- **Helmet** (`http/securityHeaders.js`): CSP completa só em HTML (`/docs`, painel), sem
-  quebrar EventSource/API JSON; `nosniff`, `x-powered-by` removido.
-- **Rate limit** (`http/rateLimit.js`, `express-rate-limit`): presets `auth`/`session`/
-  `bulk`/`sync` por IP (respeitando `TRUST_PROXY`). Excedeu → **HTTP 429** com
-  `Retry-After` e `code: RATE_LIMITED`.
-- **Limites de payload** (`app.js` + `http/uploads.js`): JSON/urlencoded `JSON_BODY_LIMIT`
-  (`25mb`); multer `UPLOAD_MAX_BYTES` (413 acima). Upload só ocorre após sessão válida.
-- **GC de `uploads/`** (`utils/uploadCleanup.js`): cleanup por requisição + varredura
-  periódica de órfãos (`UPLOAD_ORPHAN_TTL_MS`), desativado em `NODE_ENV=test`.
-- **CORS** (`http/cors.js`): allowlist de origens exatas; sem `Origin` sempre aceito;
-  produção sem allowlist bloqueia cross-origin e antecipa aviso no boot.
-- **Sem vazamento de secrets:** listagens nunca serializam `secret` de webhook; logs
-  redigem campos sensíveis; métricas não incluem JIDs/chaves.
-
----
-
-## 5. Estabilidade e observabilidade
-
-- **SQLite WAL** (`utils/sqlite.js`): `journal_mode=WAL`, `synchronous=NORMAL`,
-  `busy_timeout=5000` e **checkpoint** (`wal_checkpoint(TRUNCATE)`) + `close()` no
-  encerramento (auth de cada sessão e diretório global).
-- **Graceful shutdown** (`http/shutdown.js`): em `SIGINT`/`SIGTERM` (idempotente) para o
-  GC/sweeps e a fila de webhooks, encerra SSE, `server.close()`, fecha sockets Baileys sem
-  reconectar, faz checkpoint+close dos SQLite e, se estourar ~10s, força `exit(1)`.
-  Combinado ao `kill_timeout: 15000` do PM2, **sem SIGKILL prematuro**.
-- **Fila de webhooks** (`whatsapp/webhookQueue*.js`, P1-2): concorrência limitada, timeout
-  por tentativa (`AbortController`), retry com **backoff exponencial + jitter** apenas para
-  erros transitórios, fila limitada (descarte contabilizado) e métricas por sessão.
-- **`GET /health`** (público): liveness com `uptimeSec`/`timestamp`; **503
-  `shutting_down`** durante o desligamento.
-- **`GET /api/metrics`** (autenticado): uptime, `pid`, versão Node, memória, sessões por
-  estado (sem identificadores), SSE ativos, métricas de webhooks e status de uploads.
-- **Logs estruturados** (`utils/logger.js`): `LOG_LEVEL`/`LOG_FORMAT`, com `redact`
-  automático de `secret`/`apikey`/`authorization`/`token`/`password`; correlação via
-  `X-Request-Id` por requisição.
-- **Caches limitados** (`utils/memoryCache.js`): LRU + TTL por entrada para ACKs, ACKs
-  pendentes, cache de grupos e receipts de status; sweep único (`unref`) parado no shutdown.
-
----
-
-## 6. Execução local
-
-Pré-requisitos: **Node.js 20 LTS** e toolchain de build (para `better-sqlite3`).
+### Opção B: Node.js 20 local
 
 ```bash
-# 1) Dependências
-npm ci            # ou: npm install
-
-# 2) Ambiente local
+npm ci
 cp .env.example .env
-# edite .env (em dev pode deixar API_KEYS vazio)
-
-# 3) Rodar com reload automático
-npm run dev       # node --watch src/server.js
-
-# 4) Ou modo produção local
+# Edite API_KEYS e CORS_ORIGINS no .env
 npm start
 ```
 
-- API: `http://localhost:3000/api` · Painel: `http://localhost:3000/` ·
-  Documentação interativa: `http://localhost:3000/docs`.
-- Conexão de sessão: `POST /api/:sessionId/start` e leia o QR via `GET /api/:sessionId/qr`
-  (ou pelo painel).
-- Em `NODE_ENV=production` **sempre** configure `API_KEYS` e `CORS_ORIGINS`.
+Após subir, acesse:
+
+- **API:** `http://localhost:3000/api`
+- **Painel Web:** `http://localhost:3000/`
+- **Documentação Interativa:** `http://localhost:3000/docs`
 
 ---
 
-## 7. Produção com PM2
+## Exemplos Práticos (`curl`)
+
+Substitua `SUA_API_KEY` pela chave configurada em `API_KEYS`.
+
+### Criar/iniciar sessão, obter QR e consultar status
 
 ```bash
-npm ci --omit=dev
-cp .env.example .env      # defina API_KEYS e CORS_ORIGINS (NÃO versione)
-npm run check && npm run check:cycles
+# 1. Iniciar sessão
+curl -X POST http://localhost:3000/api/minha_sessao/start \
+  -H "x-api-key: SUA_API_KEY"
+
+# 2. Obter QR Code
+curl http://localhost:3000/api/minha_sessao/qr \
+  -H "x-api-key: SUA_API_KEY"
+
+# 3. Consultar status da conexão
+curl http://localhost:3000/api/minha_sessao/status \
+  -H "x-api-key: SUA_API_KEY"
+```
+
+### Enviar texto: API Nativa vs Evolution API v2
+
+**API Nativa** (`POST /api/:sessionId/messages/text`):
+
+```bash
+curl -X POST http://localhost:3000/api/minha_sessao/messages/text \
+  -H "x-api-key: SUA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "number": "5511999999999",
+    "message": "Olá via API Nativa!",
+    "typingDelay": 800
+  }'
+```
+
+**Evolution API v2** (`POST /message/sendText/:instance`):
+
+```bash
+curl -X POST http://localhost:3000/message/sendText/minha_sessao \
+  -H "apikey: SUA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "number": "5511999999999",
+    "text": "Olá via compatibilidade Evolution v2!"
+  }'
+```
+
+### Enviar botão Pix Copia e Cola
+
+```bash
+curl -X POST http://localhost:3000/api/minha_sessao/messages/buttons \
+  -H "x-api-key: SUA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "number": "5511999999999",
+    "title": "Pagamento Pix",
+    "body": "Copie o código abaixo para concluir seu pedido.",
+    "footer": "Válido por 30 minutos",
+    "protectionMode": "smart_fallback",
+    "buttons": [
+      {
+        "type": "copy",
+        "text": "Copiar código Pix",
+        "value": "00020126580014BR.GOV.BCB.PIX0136exemplo-chave-pix5204000053039865802BR"
+      }
+    ]
+  }'
+```
+
+---
+
+## Webhooks & Assinatura HMAC
+
+### Cadastro de webhook
+
+```bash
+curl -X POST http://localhost:3000/api/minha_sessao/webhook \
+  -H "x-api-key: SUA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://seu-sistema.exemplo.com/webhook",
+    "secret": "segredo-compartilhado-forte",
+    "signMode": "hmac"
+  }'
+```
+
+### Formato do payload e eventos emitidos
+
+Todas as entregas seguem o envelope:
+
+```json
+{
+  "sessionId": "minha_sessao",
+  "event": "messages.upsert",
+  "data": {}
+}
+```
+
+Eventos suportados:
+
+- `messages.upsert`
+- `messages.update`
+- `message-receipt.update`
+- `status.upsert`
+- `status.receipt`
+- `connection.update`
+- `labels.edit`
+- `labels.association`
+
+### Verificando a assinatura HMAC-SHA256 (Node.js)
+
+No modo `hmac`, o servidor envia a assinatura no header `x-webhook-secret`. Valide em tempo constante com `crypto.timingSafeEqual`:
+
+```js
+import crypto from 'node:crypto';
+
+export function verificarAssinaturaWebhook(rawBody, headerSignature, secret) {
+  if (!headerSignature || !secret) return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .digest('hex');
+
+  const a = Buffer.from(headerSignature, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+```
+
+### Outbox / DLQ persistente (opcional)
+
+Por padrão, a fila de webhooks opera em memória com retry e backoff exponencial + jitter. Para durabilidade entre reinícios e inspeção de falhas (DLQ), ative o modo SQLite:
+
+```env
+WEBHOOK_OUTBOX_ENABLED=true
+WEBHOOK_OUTBOX_DB=/data/webhook-outbox.sqlite
+WEBHOOK_OUTBOX_MAX_ATTEMPTS=5
+```
+
+---
+
+## Configuração (Variáveis de Ambiente)
+
+| Variável | Padrão | Descrição |
+| --- | --- | --- |
+| `PORT` | `3000` | Porta HTTP do servidor. |
+| `NODE_ENV` | `development` | Ambiente de execução (`production` ativa endurecimentos fail-closed). |
+| `API_KEYS` | *(obrigatória em prod)* | Lista de chaves de API válidas separadas por vírgula. |
+| `CORS_ORIGINS` | *(vazio)* | Origens permitidas para CORS separadas por vírgula. |
+| `BAILEYS_DATA_DIR` | `./data` | Diretório base de dados SQLite, sessões e estado. |
+| `UPLOADS_DIR` | `<BAILEYS_DATA_DIR>/uploads` | Diretório de uploads temporários de mídia. |
+| `TRUST_PROXY` | `false` | Configuração de proxy reverso para IP real e rate limit. |
+| `WEBHOOK_SECRET` | *(vazio)* | Segredo global padrão para webhooks quando não definido na sessão. |
+| `WEBHOOK_SECRET_MODE` | `plain` | Modo de assinatura (`hmac` recomendado para produção). |
+| `WEBHOOK_ALLOWED_HOSTS` | *(vazio)* | Allowlist opcional de hosts de destino de webhook (anti-SSRF). |
+| `WEBHOOK_OUTBOX_ENABLED` | `false` | Habilita Outbox/DLQ persistente em SQLite para webhooks. |
+
+<details>
+<summary>Todas as variáveis avançadas</summary>
+
+- **Webhooks / fila:** `WEBHOOK_OUTBOX_DB`, `WEBHOOK_OUTBOX_MAX_ATTEMPTS`, `WEBHOOK_CONCURRENCY`, `WEBHOOK_TIMEOUT_MS`, `WEBHOOK_RETRY_ATTEMPTS`, `WEBHOOK_RETRY_BASE_MS`, `WEBHOOK_MAX_QUEUE_SIZE`.
+- **Mídia / upload:** `MAX_UPLOAD_SIZE_MB`, `UPLOAD_CLEANUP_INTERVAL_MS`, `UPLOAD_TTL_MS`, `MEDIA_DOWNLOAD_TIMEOUT_MS`.
+- **Limites de validação:** `MAX_TEXT_LENGTH`, `MAX_CAPTION_LENGTH`, `MAX_BATCH_SIZE`, `MAX_WEBHOOK_URL_LENGTH`.
+- **Rate limit / SSE / cache:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `SSE_TOKEN_TTL_MS`, `ON_WHATSAPP_CACHE_TTL_MS`, `CONTACTS_CACHE_TTL_MS`.
+- **Logs / boot / botões:** `LOG_LEVEL`, `AUTO_START_SESSIONS`, `BUTTON_DEFAULT_MODE`, `DIRECTORY_TTL_DAYS`.
+
+Consulte a lista completa e comentada em [`.env.example`](.env.example).
+
+</details>
+
+---
+
+## Arquitetura & Segurança
+
+```mermaid
+flowchart LR
+  C[Cliente / Painel] --> A[app.js]
+  A --> G[Gate único apiKeyAuth]
+  G --> R[routes / evolutionRoutes]
+  R --> S[services]
+  S --> W[whatsapp]
+  W --> DB[(SQLite WAL)]
+  W --> Q[Webhook Queue / Outbox]
+```
+
+### Garantias de segurança e estabilidade
+
+- **Fail-closed:** em produção, a ausência de `API_KEYS` ou configuração insegura impede o boot.
+- **API key escopada por sessão:** suporte a chaves globais e chaves restritas a sessões específicas (`x-api-key` ou `apikey`).
+- **Validação em 3 camadas de `sessionId`:** normalização, regex estrita e proteção contra path traversal.
+- **Anti-SSRF:** bloqueio de endereços privados/loopback em webhooks e downloads externos, com allowlist opcional.
+- **Rate limit e cabeçalhos seguros:** Helmet seletivo, limitação por IP/rota e SSE autenticado com token efêmero de uso único.
+- **Operação resiliente:** SQLite em modo WAL, graceful shutdown ordenado e endpoints de observabilidade `/health`, `/ready` e `/api/metrics`.
+
+### Árvore de `src/` (**98 módulos**)
+
+```text
+src/
+├── apiKeyAuth.js
+├── app.js
+├── directoryDisplayName.js
+├── directoryPhone.js
+├── directorySanitizer.js
+├── evolutionRoutes.js
+├── globalDirectory.js
+├── globalDirectoryCleanup.js
+├── globalDirectoryLidMap.js
+├── globalDirectorySchema.js
+├── globalDirectorySessionRepo.js
+├── routes.js
+├── server.js
+├── sqliteAuthState.js
+├── whatsapp.js
+├── evolution/ (13 módulos)
+│   ├── chats.js
+│   ├── findContactsHelper.js
+│   ├── findMessages.js
+│   ├── groups.js
+│   ├── instances.js
+│   ├── labels.js
+│   ├── messageExtras.js
+│   ├── messages.js
+│   ├── sendButtons.js
+│   ├── shared.js
+│   ├── statuses.js
+│   ├── valueRoutes.js
+│   └── webhooks.js
+├── http/ (18 módulos)
+│   ├── buttons.js
+│   ├── cors.js
+│   ├── jid.js
+│   ├── messagePreview.js
+│   ├── metrics.js
+│   ├── middlewares.js
+│   ├── mounts.js
+│   ├── rateLimit.js
+│   ├── requestContext.js
+│   ├── securityHeaders.js
+│   ├── sessionUrlGuard.js
+│   ├── shutdown.js
+│   ├── sseClients.js
+│   ├── sseTokens.js
+│   ├── uploads.js
+│   ├── validation.js
+│   ├── validationLimits.js
+│   └── validationValues.js
+├── routes/ (15 módulos)
+│   ├── catalog.js
+│   ├── chats.js
+│   ├── chatsSaveDevice.js
+│   ├── directory.js
+│   ├── groups.js
+│   ├── health.js
+│   ├── labels.js
+│   ├── messages.js
+│   ├── messagesButtons.js
+│   ├── messagesExtras.js
+│   ├── presence.js
+│   ├── sessions.js
+│   ├── sse.js
+│   ├── statuses.js
+│   └── valueRoutes.js
+├── services/ (5 módulos)
+│   ├── contacts.js
+│   ├── context.js
+│   ├── messaging.js
+│   ├── messagingMedia.js
+│   └── presence.js
+├── utils/ (9 módulos)
+│   ├── atomicWrite.js
+│   ├── dataDir.js
+│   ├── logger.js
+│   ├── memoryCache.js
+│   ├── onWhatsAppCache.js
+│   ├── sessionId.js
+│   ├── sqlite.js
+│   ├── ssrf.js
+│   └── uploadCleanup.js
+└── whatsapp/ (23 módulos)
+    ├── connection.js
+    ├── connectionHandler.js
+    ├── contactCapture.js
+    ├── contacts.js
+    ├── contactsBatch.js
+    ├── contactsIndexCache.js
+    ├── deliveryAck.js
+    ├── identities.js
+    ├── lifecycle.js
+    ├── messages.js
+    ├── persistence.js
+    ├── profileStatus.js
+    ├── sessionApiKeys.js
+    ├── state.js
+    ├── statusOperations.js
+    ├── statuses.js
+    ├── store.js
+    ├── storeIndex.js
+    ├── webhookOutbox.js
+    ├── webhookQueue.js
+    ├── webhookQueueHelpers.js
+    ├── webhookQueueMetrics.js
+    └── webhooks.js
+```
+
+---
+
+## Referência Rápida de Endpoints
+
+| Superfície | Prefixo | Rotas | Exemplos |
+| --- | --- | ---: | --- |
+| **API Nativa** | `/api/:sessionId/...` | **78** | `start`, `qr`, `status`, `messages/text`, `messages/buttons`, `chats`, `groups`, `labels`, `directory`, `webhook`, `sse` |
+| **Evolution API v2** | `/` ou `/api/...` | **46** | `/instance/create`, `/message/sendText/:instance`, `/chat/findMessages/:instance`, `/group/fetchAllGroups/:instance` |
+| **Observabilidade** | `/` | — | `GET /health`, `GET /ready`, `GET /api/metrics` |
+
+A especificação detalhada está em [`API.md`](API.md) e na interface interativa em `/docs`.
+
+---
+
+## Produção (PM2 & Docker)
+
+### PM2
+
+O arquivo `ecosystem.config.js` já vem configurado para instância única segura com estado em memória:
+
+- `exec_mode: 'fork'`
+- `instances: 1`
+- `max_memory_restart: '1G'`
+- `kill_timeout: 15000`
+
+```bash
 pm2 start ecosystem.config.js
-pm2 save
-pm2 startup               # habilita no boot (siga a instrução exibida)
 ```
 
-`ecosystem.config.js`: instância única (`instances: 1` — o estado é em memória),
-`autorestart: true`, `max_memory_restart: '1G'`, `kill_timeout: 15000`
-(`NODE_ENV=production`, `PORT=3000`).
+### Docker
 
-```bash
-pm2 status
-pm2 logs baileys-api
-pm2 restart baileys-api    # shutdown gracioso; nunca use kill -9
-curl -fsS http://127.0.0.1:3000/health
-```
+O `Dockerfile` usa build multi-stage baseado em `node:20-alpine`, executa com usuário não-root `node`, persiste dados em `/data` e `/data/uploads` e define `HEALTHCHECK` apontando para `/ready`. O `docker-compose.yml` expõe a porta `3000` e monta o volume de dados.
 
-> Fluxo completo de **deploy, restart, rollback, troubleshooting e backup**:
-> [`docs/OPERACAO_SERVIDOR.md`](docs/OPERACAO_SERVIDOR.md).
+Guias adicionais:
+
+- [`docs/OPERACAO_SERVIDOR.md`](docs/OPERACAO_SERVIDOR.md)
+- [`docs/AGENDA_GLOBAL.md`](docs/AGENDA_GLOBAL.md)
+- [`docs/ai/SYSTEM_MAP.md`](docs/ai/SYSTEM_MAP.md)
 
 ---
 
-## 8. Docker
+## Testes e Qualidade
 
-```bash
-cp .env.example .env
-docker compose up -d --build
-docker compose logs -f
-```
-
-- Base `node:20-bullseye-slim`, `npm install --omit=dev`, `EXPOSE 3000`,
-  `CMD ["npm", "start"]`.
-- O `.dockerignore` exclui: `node_modules/`, `npm-debug.log*`, `*.log`, `.git/`,
-  `.gitignore`, `.env`/`.env.*` (exceto `.env.example`), `*.bak*`/`*.orig`/`*.rej`, bancos e
-  sessões Baileys (`*.db*`, `auth_info_baileys_*`, `sessions/`, `baileys_store.json`),
-  estado de runtime (`session_settings.json`, `webhooks.json`, `global_directory.db`,
-  `labels_*.json`, `label_assocs_*.json`, `uploads/`), `coverage/` e `.DS_Store` — o estado
-  persistido deve ir por **volume**, nunca para a imagem.
-- Monte `uploads/` e os arquivos de estado em volumes para sobreviver a recriações do
-  container.
+| Comando | Descrição |
+| --- | --- |
+| `npm run ci` | Executa o pipeline completo de verificação (lint, check, ciclos, testes e contrato). |
+| `npm test` | Roda `node --test tests/*.test.js tests/directory/*.test.js` (**371 testes**). |
+| `npm run test:contract` | Valida o contrato público (**78 rotas nativas + 46 Evolution + 42 exports**). |
+| `npm run check` | Verificação de sintaxe dos módulos do projeto. |
+| `npm run check:cycles` | Verifica ausência de dependências circulares (**98 módulos**). |
+| `npm run lint` | Executa análise estática de código. |
+| `npm audit` | Auditoria de vulnerabilidades nas dependências. |
 
 ---
 
-## 9. Testes e qualidade
+## Limitações Conhecidas
 
-| Comando | O que faz |
-|---|---|
-| `npm test` | Suíte completa (`node --test tests/*.test.js`): contrato, módulos, smoke HTTP, segurança P0-1/2/3, estabilidade P1, webhooks, observabilidade P1-3, robustez, validação P2-1, segurança/cache P2-2, integração P2-3. |
-| `npm run test:contract` | Snapshot de contrato: **73 rotas nativas + 41 Evolution + 42 exports** de `whatsapp`. |
-| `npm run test:snapshot` | Regenera o snapshot (`UPDATE_SNAPSHOT=1`) — só quando o contrato muda **de propósito**. |
-| `npm run check` | `node --check` em todos os `.js` de `src/` e `tests/`. |
-| `npm run check:cycles` | Detector de dependências circulares (`scripts/check-cycles.js`). |
-| `npm run ci` | `check` → `check:cycles` → `test:contract` → `test`. |
-
-**CI** (`.github/workflows/ci.yml`): roda em **Node 20** (`ubuntu-latest`) com
-`NODE_ENV=test`, `LOG_LEVEL=silent`, `npm ci` e os passos acima, sem segredos nem dados
-de produção. Todos os testes usam SQLite em memória e diretórios temporários.
-
-> Regra do repositório: **antes de concluir qualquer fase**, execute `/validar-fase`
-> (ou `npm run test:contract` + `node --check`).
+- **Instância única:** o estado das sessões Baileys e caches em memória é mantido por processo (`instances: 1`). Não há cluster horizontal nativo.
+- **Fila de webhooks em memória por padrão:** se `WEBHOOK_OUTBOX_ENABLED=false`, entregas pendentes são perdidas em caso de reinício abrupto do processo.
+- **Eventos próprios:** o serviço despacha webhooks diretamente via HTTP, sem broker externo embutido (como RabbitMQ ou Kafka).
 
 ---
 
-## 10. Referência rápida de endpoints
+## Comunidade, Segurança, Licença & Aviso Legal
 
-Documentação interativa completa em **`/docs`**. Abaixo, os grupos principais.
+- **Contribuições:** [`CONTRIBUTING.md`](CONTRIBUTING.md)
+- **Código de Conduta:** [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+- **Segurança:** [`SECURITY.md`](SECURITY.md)
+- **Histórico de Mudanças:** [`CHANGELOG.md`](CHANGELOG.md)
+- **Licença:** [`LICENSE`](LICENSE) (**MIT**)
 
-### API nativa (`/api/:sessionId/...`)
-
-| Grupo | Exemplos |
-|---|---|
-| Sessões | `GET /api/sessions` · `POST /:sessionId/start` · `GET /:sessionId/status` · `GET /:sessionId/qr` · `POST /:sessionId/logout` · `DELETE /:sessionId/session` |
-| Webhook/settings | `GET/POST/DELETE /:sessionId/webhook` · `GET/PUT /:sessionId/online-status` · `GET/PUT /:sessionId/button-settings` |
-| Mensagens | `POST /:sessionId/messages/text` · `.../media` · `.../location` · `.../poll` · `.../contact` · `.../react` · `.../read` · `POST /:sessionId/messages/buttons` · `.../messages/copy` · `GET /:sessionId/messages/download-media/:messageId` |
-| Presença | `POST /:sessionId/presence` |
-| Chats/contatos | `GET /:sessionId/chats` · `POST /:sessionId/chats/mark-unread` · `.../chats/fetch-history` · `GET /:sessionId/contacts` · `POST /:sessionId/contacts/update` · `.../contacts/sync` · `.../contacts/save-device` |
-| Perfil/número | `GET /:sessionId/check-number` · `GET /:sessionId/profile/:phone` |
-| Grupos | `GET /:sessionId/groups` · `GET /:sessionId/groups/:groupJid` · `GET/POST /:sessionId/groups/:groupJid/participants` · `POST /:sessionId/groups/create` |
-| Etiquetas | `GET /:sessionId/labels` · `POST /:sessionId/labels/create` · `DELETE /:sessionId/labels/:labelId` · `.../labels/chat/add` · `.../chat/remove` · `.../message/add` · `.../message/remove` |
-| Catálogo | `POST /:sessionId/catalog` · `.../collections` · `.../product-create|update|delete` |
-| Status/stories | `POST /:sessionId/status/text|media|send|delete` · `DELETE /:sessionId/status/:messageId` · `GET /:sessionId/status/list` · `POST /:sessionId/status/read|react` · `GET/PUT/POST /:sessionId/status/privacy` · `POST/GET/PUT /:sessionId/profile/status` |
-| Diretório global | `GET /api/directory/stats` · `GET /api/directory/resolve/:query` · `POST /api/directory/sync-crm` |
-| SSE | `POST /api/sse-token` · `GET /api/atendimento-events/stream` · `POST /api/atendimento-events/emit` |
-| Observabilidade | `GET /health` (público) · `GET /api/metrics` (autenticado) |
-
-### Compatibilidade Evolution API v2 (`/:instance` — com ou sem `/api`)
-
-| Grupo | Endpoints |
-|---|---|
-| Instância | `GET /instance/fetchInstances` · `POST /instance/create` · `GET /instance/connect/:instance` · `GET /instance/connectionState/:instance` · `DELETE /instance/logout/:instance` · `DELETE /instance/delete/:instance` · `PUT /instance/update/:instance` |
-| Webhook | `GET /webhook/find/:instance` · `POST /webhook/set/:instance` |
-| Mensagens | `POST /message/sendText|sendMedia|sendWhatsAppAudio|sendLocation|sendContact|sendPoll|reaction|forwardMessage|forwardMessages|sendButtons|sendStatus/:instance` |
-| Chats | `POST /chat/whatsappNumbers|sendPresence|markMessageAsRead|markChatUnread|findChats|findContacts|updateContact|syncContacts|fetchHistoryOnDemand|saveContactOnDevice|findMessages|getBase64FromMediaMessage|fetchProfilePictureUrl|updateProfileStatus|fetchProfileStatus/:instance` · `GET /chat/findContacts/:instance` |
-| Grupos | `GET /group/fetchAllGroups/:instance` · `GET /group/participants/:instance` · `POST /group/updateParticipant/:instance` |
-| Etiquetas | `GET /label/findLabels/:instance` · `POST /label/handleLabel/:instance` |
-
----
-
-## 11. Operação do servidor
-
-- **Runbook operacional** (inventário sanitizado, deploy/restart/rollback,
-  troubleshooting, backup): [`docs/OPERACAO_SERVIDOR.md`](docs/OPERACAO_SERVIDOR.md).
-- **Mapa técnico do sistema** (por arquivo, dependências e fases): 
-  [`docs/ai/SYSTEM_MAP.md`](docs/ai/SYSTEM_MAP.md).
-- **Documentação interativa** em runtime: `GET /docs`.
+> **Aviso Legal:** este é um projeto open-source independente e **não** é afiliado, associado, autorizado, endossado ou de qualquer forma oficialmente conectado ao WhatsApp ou à Meta Platforms, Inc. O uso deve respeitar os Termos de Serviço da plataforma e a legislação aplicável (incluindo LGPD/GDPR).

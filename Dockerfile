@@ -1,26 +1,20 @@
-FROM node:20-bullseye-slim
-
-# Instala dependências básicas do sistema (ffmpeg para manipulação de áudio/mídia, curl, git)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    git \
-    ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
-
+FROM node:20-alpine AS base
 WORKDIR /app
 
-# Copia manifestos de pacotes primeiro para aproveitar o cache do Docker
+FROM base AS deps
+RUN apk add --no-cache python3 make g++
 COPY package*.json ./
+RUN npm ci --omit=dev
 
-RUN npm install --omit=dev
-
-# Copia o restante do código da aplicação
-COPY . .
-
-# Cria pasta de uploads caso não exista
-RUN mkdir -p uploads
-
+FROM base AS runner
+ENV NODE_ENV=production \
+    BAILEYS_DATA_DIR=/data \
+    UPLOADS_DIR=/data/uploads
+COPY --from=deps /app/node_modules ./node_modules
+COPY --chown=node:node . .
+RUN mkdir -p /data /data/uploads && chown -R node:node /data
+USER node
 EXPOSE 3000
-
-CMD ["npm", "start"]
-
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \
+  CMD node -e "require('http').get('http://localhost:3000/ready', (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+CMD ["node", "src/server.js"]

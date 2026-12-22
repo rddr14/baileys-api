@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
+const { logger } = require('../utils/logger');
 
 const validateSessionParam = createValidateSessionParam({ paramName: 'sessionId', entityLabel: 'Sessão' });
 const requireConnection = createRequireConnection(
@@ -29,7 +30,7 @@ router.post('/:sessionId/catalog', validateSessionParam, requireConnection, asyn
         const catalog = await sock.getCatalog({ jid, limit: Math.max(1, Number(limit) || 10) });
         res.json(catalog);
     } catch (error) {
-        console.error('Erro ao consultar catálogo:', error);
+        logger.error('catalog.fetch_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao consultar catálogo.' });
     }
 });
@@ -42,7 +43,7 @@ router.post('/:sessionId/collections', validateSessionParam, requireConnection, 
         const collections = await sock.getCollections(resolveCatalogJid(sock, number), Math.min(20, Math.max(1, Number(limit) || 20)));
         res.json(collections);
     } catch (error) {
-        console.error('Erro ao consultar coleções:', error);
+        logger.error('catalog.collections_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao consultar coleções.' });
     }
 });
@@ -67,7 +68,7 @@ router.post('/:sessionId/product-create', validateSessionParam, requireConnectio
         });
         res.json(product);
     } catch (error) {
-        console.error('Erro ao criar produto:', error);
+        logger.error('catalog.product_create_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao criar produto.' });
     }
 });
@@ -82,7 +83,7 @@ router.post('/:sessionId/product-update', validateSessionParam, requireConnectio
         const updated = await sock.productUpdate(String(productId), product);
         res.json(updated);
     } catch (error) {
-        console.error('Erro ao atualizar produto:', error);
+        logger.error('catalog.product_update_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao atualizar produto.' });
     }
 });
@@ -98,7 +99,7 @@ router.post('/:sessionId/product-delete', validateSessionParam, requireConnectio
         const result = await sock.productDelete(productIds);
         res.json(result);
     } catch (error) {
-        console.error('Erro ao excluir produto:', error);
+        logger.error('catalog.product_delete_failed', { sessionId: req.params.sessionId, error: error.message });
         res.status(500).json({ error: error.message || 'Falha ao excluir produto.' });
     }
 });

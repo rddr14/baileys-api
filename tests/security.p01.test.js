@@ -49,26 +49,13 @@ function makeTmpDir(prefix) {
     return dir;
 }
 
-// Webhooks/settings do domínio: usar sempre JSON vazio em diretório temporário.
-const webhooksTmpFile = path.join(makeTmpDir('baileys-p01-hooks-'), 'webhooks.json');
-const settingsTmpFile = path.join(makeTmpDir('baileys-p01-settings-'), 'session_settings.json');
-
+// Webhooks/settings do domínio: JSONs temporários e TODAS as superfícies de
+// persistência (leitura E escrita) redirecionadas — ver `helpers/persistenceIsolation`.
+const persistenceIsolation = require('./helpers/persistenceIsolation');
 const persistence = require('../src/whatsapp/persistence');
-const realGetWebhooks = persistence.getWebhooks;
-const realGetSessionSettings = persistence.getSessionSettings;
-
-persistence.getWebhooks = function getWebhooksIsolated() {
-    if (!fs.existsSync(webhooksTmpFile)) return {};
-    try { return JSON.parse(fs.readFileSync(webhooksTmpFile, 'utf8')); } catch (_) { return {}; }
-};
-persistence.getSessionSettings = function getSessionSettingsIsolated() {
-    if (!fs.existsSync(settingsTmpFile)) return {};
-    try { return JSON.parse(fs.readFileSync(settingsTmpFile, 'utf8')); } catch (_) { return {}; }
-};
 
 test.after(() => {
-    persistence.getWebhooks = realGetWebhooks;
-    persistence.getSessionSettings = realGetSessionSettings;
+    persistenceIsolation.cleanup();
     for (const dir of tmpDirs) {
         try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
     }
@@ -195,25 +182,12 @@ function openSession(sessionId, webhookUrl, secret) {
     sessions[sessionId] = { sock: { mocked: true }, connectionStatus: 'connected' };
 }
 
-// Sempre isola `webhooks.json`/`session_settings.json` no diretório temporário
-// (pode ter sido sobrescrito por outro teste do mesmo processo).
-function installIsolation() {
-    persistence.getWebhooks = function getWebhooksIsolated() {
-        if (!fs.existsSync(webhooksTmpFile)) return {};
-        try { return JSON.parse(fs.readFileSync(webhooksTmpFile, 'utf8')); } catch (_) { return {}; }
-    };
-    persistence.getSessionSettings = function getSessionSettingsIsolated() {
-        if (!fs.existsSync(settingsTmpFile)) return {};
-        try { return JSON.parse(fs.readFileSync(settingsTmpFile, 'utf8')); } catch (_) { return {}; }
-    };
-}
-installIsolation();
-
 test.before(async () => {
     // Outros testes do mesmo processo podem ter deixado sessões em memória:
     // remove-as para isolar a asserção de `hasSecret`.
     for (const key of Object.keys(sessions)) delete sessions[key];
-    installIsolation();
+    // Estado de persistência limpo antes de semear (redirecionado para tmp).
+    persistenceIsolation.reset();
     openSession('default', 'https://example.test/hook/default', 'super-secret-value');
     openSession('empresa_01-prod', 'https://example.test/hook/outra');
     persistence.deleteWebhook('empresa_01-prod');

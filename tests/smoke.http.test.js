@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const path = require('node:path');
 
-const ROOT = path.join(__dirname, '..');
+const _ROOT = path.join(__dirname, '..');
 
 // =====================================================================
 // REGRA CRÍTICA DE SEGURANÇA

@@ -2,7 +2,13 @@ const express = require('express');
 const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid } = require('../http/jid');
-const { sendFallbackTextAndCodes, formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
+const {
+    sendFallbackTextAndCodes,
+    formatInteractiveButtons,
+    buildInteractiveMessageContent,
+    buildInteractiveAdditionalNodes,
+    generateInteractiveMessage
+} = require('../http/buttons');
 const { ValidationCollector, toSafeString } = require('../http/validation');
 const { logger } = require('../utils/logger');
 
@@ -23,9 +29,9 @@ async function handleSendButtons(req, res) {
     try {
         const sessionId = req.params.sessionId;
         const { number, title, body, footer, buttons, protectionMode, fallbackTimeoutMs } = req.body || {};
-        // P2-1: destinatário validado (sem TypeError em null/objeto).
+        // P2-1: destinatário validado (sem TypeError em null/objeto); allowJid preserva @g.us/@lid.
         const v = new ValidationCollector('Faltando "number" ou "body" (texto principal).');
-        const target = v.requireTarget('number', number, 'Faltando "number" ou "body" (texto principal).');
+        const target = v.requireTarget('number', number, 'Faltando "number" ou "body" (texto principal).', { allowJid: true });
         if (!toSafeString(body)) {
             v.details.push({ field: 'body', message: 'Faltando "number" ou "body" (texto principal).' });
         }
@@ -81,24 +87,7 @@ async function handleSendButtons(req, res) {
             msg.message,
             {
                 messageId: msg.key.id,
-                additionalNodes: [
-                    {
-                        tag: 'biz',
-                        attrs: {},
-                        content: [
-                            {
-                                tag: 'interactive',
-                                attrs: { type: 'native_flow', v: '1' },
-                                content: [
-                                    {
-                                        tag: 'native_flow',
-                                        attrs: { v: '9', name: 'mixed' }
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ]
+                additionalNodes: buildInteractiveAdditionalNodes(jid)
             }
         );
 

@@ -14,12 +14,17 @@ const { whatsapp, resolveJid } = require('./shared');
 
 module.exports = async function handleSendButtonsEvolution(req, res) {
     try {
-        const { formatInteractiveButtons, buildInteractiveMessageContent, generateInteractiveMessage } = require('../http/buttons');
+        const {
+            formatInteractiveButtons,
+            buildInteractiveMessageContent,
+            buildInteractiveAdditionalNodes,
+            generateInteractiveMessage
+        } = require('../http/buttons');
         const { instance } = req.params;
         const { number, title, description, body, footer, buttons, protectionMode, fallbackTimeoutMs } = req.body || {};
-        // P2-1: destinatário validado (sem TypeError em null/objeto).
+        // P2-1: destinatário validado (sem TypeError em null/objeto); allowJid preserva @g.us/@lid.
         const v = new ValidationCollector('Parâmetro "number" é obrigatório e válido.');
-        const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.');
+        const target = v.requireTarget('number', number, 'Parâmetro "number" é obrigatório e válido.', { allowJid: true });
         if (v.hasErrors) return v.respond(res);
 
         const sock = whatsapp.getSocket(instance);
@@ -51,15 +56,7 @@ module.exports = async function handleSendButtonsEvolution(req, res) {
 
         await sock.relayMessage(jid, msg.message, {
             messageId: msg.key.id,
-            additionalNodes: [{
-                tag: 'biz',
-                attrs: {},
-                content: [{
-                    tag: 'interactive',
-                    attrs: { type: 'native_flow', v: '1' },
-                    content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }]
-                }]
-            }]
+            additionalNodes: buildInteractiveAdditionalNodes(jid)
         });
 
         if (activeMode === 'dual') {

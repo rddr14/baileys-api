@@ -47,8 +47,11 @@ function silentLogger() {
     return { warn() {}, error() {}, log() {} };
 }
 
-// Dispatcher sequencial determinístico (respostas por ordem de chamada).
-function sequenceDispatcher(responses) {
+/**
+ * Dispatcher sequencial determinístico (respostas por ordem de chamada).
+ * Kept for reference in P1-2 scenarios; não usado no momento.
+ */
+function _sequenceDispatcher(responses) {
     let i = 0;
     const calls = [];
     const dispatch = async (_item) => {
@@ -245,7 +248,7 @@ test('P1-2: backoff+jitter retenta 500->500->200 e entrega (retried=2, delivered
     };
 
     // setTimer captura os delays de retry (e executa imediatamente, sem esperar).
-    let retryTimers = [];
+    let _retryTimers = [];
     const queue = createWebhookQueue({
         dispatch,
         maxRetries: 3,

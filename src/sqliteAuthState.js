@@ -4,9 +4,11 @@ const path = require('path');
 const { initAuthCreds, BufferJSON, proto } = require('@whiskeysockets/baileys');
 const { assertValidSessionId, resolveInsideBase } = require('./utils/sessionId');
 const { applyStandardPragmas, checkpointAndClose } = require('./utils/sqlite');
+const { logger } = require('./utils/logger');
+const { getDataDir } = require('./utils/dataDir');
 
 const PREFIX = 'auth_info_baileys_';
-const DEFAULT_BASE_DIR = path.join(__dirname, '..');
+const DEFAULT_BASE_DIR = getDataDir();
 
 const fixKey = (name) => name?.replace(/\//g, '__')?.replace(/:/g, '-');
 
@@ -72,7 +74,7 @@ function migrateLegacyAuthFolder(sessionId, db, baseDir = DEFAULT_BASE_DIR) {
             if (filename === 'creds.json') {
                 throw new Error(`[${sessionId}] Falha ao validar creds.json legado durante migração: ${err.message}`);
             }
-            console.warn(`[${sessionId}] Ignorando arquivo JSON inválido na migração (${filename}): ${err.message}`);
+            logger.warn('auth.migration.skip_invalid_json', { sessionId, filename, error: err.message });
         }
     }
 
@@ -98,7 +100,7 @@ function migrateLegacyAuthFolder(sessionId, db, baseDir = DEFAULT_BASE_DIR) {
 
     db.pragma('wal_checkpoint(TRUNCATE)');
     fs.rmSync(legacyDir, { recursive: true, force: true });
-    console.log(`[${sessionId}] Migração concluída: ${validItems.length} registros movidos para SQLite e pasta legada removida.`);
+    logger.info('auth.migration_done', { sessionId, records: validItems.length });
     return true;
 }
 

@@ -8,6 +8,7 @@ const {
     removeFileSerialized,
     serializeJson
 } = require('../utils/atomicWrite');
+const { createSessionApiKeyStore } = require('./sessionApiKeys');
 
 // P1-3: toda escrita dos JSONs de estado (webhooks.json, session_settings.json e
 // labels_<id>.json) passa por escrita atômica (temp + fsync + rename) e é
@@ -94,6 +95,14 @@ function setSessionSetting(sessionId, patch) {
         };
     });
 }
+
+// P3-3C: apiKey opcional por sessão (session_settings.json). Helpers extraídos
+// para `whatsapp/sessionApiKeys` (mantém este arquivo abaixo de 350 linhas).
+const { getSessionApiKey, setSessionApiKey } = createSessionApiKeyStore({
+    getSessionSettings,
+    mutateJson,
+    settingsFile: SESSION_SETTINGS_FILE
+});
 
 function getOnlineStatus(sessionId) {
     return getSessionSettings()[sessionId]?.showOnline === true;
@@ -322,6 +331,8 @@ module.exports = {
     setWebhook,
     deleteWebhook,
     getSessionSettings,
+    getSessionApiKey,
+    setSessionApiKey,
     getOnlineStatus,
     setOnlineStatus,
     getButtonSettings,

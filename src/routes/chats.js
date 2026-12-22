@@ -4,7 +4,7 @@ const whatsapp = require('../whatsapp');
 const { createRequireConnection, createValidateSessionParam } = require('../http/middlewares');
 const { resolveJid, matchPhone } = require('../http/jid');
 const { extractLastMessagePreview, normalizeMessageTimestamp } = require('../http/messagePreview');
-const { buildContactResolver } = require('../whatsapp/contactsBatch');
+const { buildContactResolver, paginate } = require('../whatsapp/contactsBatch');
 const { ValidationCollector, toSafeString } = require('../http/validation');
 const { cachedOnWhatsApp } = require('../utils/onWhatsAppCache');
 const contactIdentity = require('../services/contacts');
@@ -36,7 +36,7 @@ router.get('/:sessionId/check-number', validateSessionParam, requireConnection, 
     }
 });
 
-// Perfil e foto de perfil por número (compatibilidade BaileysApiService e WppConnect)
+// Perfil e foto de perfil por número (compatibilidade clientes REST e WppConnect)
 router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection, async (req, res) => {
     try {
         const { phone } = req.params;
@@ -60,7 +60,7 @@ router.get('/:sessionId/profile/:phone', validateSessionParam, requireConnection
         } catch (_) {}
 
         // P2-3: cascata de nome/pushName/identidade em services/contacts.
-        const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, cleanNumber);
+        const identity = contactIdentity.resolveContactIdentity(whatsapp, store, check, cleanNumber, { sessionId: req.params.sessionId });
         const name = identity.name;
         const pushName = identity.pushName;
         const contact = identity.contact;
@@ -130,7 +130,8 @@ listRouter.get('/:sessionId/chats', validateSessionParam, requireConnection, (re
             pushname
         };
     });
-    res.json({ success: true, chats });
+    // P3-2B: paginação opcional e retrocompatível (sem `limit` → lista completa).
+    res.json({ success: true, chats: paginate(chats, { limit: req.query.limit, offset: req.query.offset }) });
 });
 
 listRouter.post('/:sessionId/chats/mark-unread', validateSessionParam, requireConnection, async (req, res) => {
@@ -191,7 +192,7 @@ listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, 
             ...chatList
                 .filter((c) => c?.id && !c.id.endsWith('@g.us') && !c.id.endsWith('@lid'))
                 .map((c) => c.id)
-        ]);
+        ], { sessionId: req.params.sessionId, store });
 
         const uniqueContactsMap = new Map();
         for (const c of contactList) {
@@ -275,7 +276,7 @@ listRouter.get('/:sessionId/contacts', validateSessionParam, requireConnection, 
             );
         }
 
-        res.json({ success: true, count: contacts.length, contacts });
+        res.json({ success: true, count: contacts.length, contacts: paginate(contacts, { limit: req.query.limit, offset: req.query.offset }) });
     } catch (error) {
         res.status(500).json({ success: false, error: 'Falha ao buscar contatos.', detail: error.message });
     }

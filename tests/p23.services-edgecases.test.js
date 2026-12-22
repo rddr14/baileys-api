@@ -22,8 +22,10 @@ process.env.NODE_ENV = 'test';
 const messaging = require('../src/services/messaging');
 const contactsService = require('../src/services/contacts');
 const presenceService = require('../src/services/presence');
+const { ValidationCollector, toPhoneJid, hasJidSuffix } = require('../src/http/validation');
 
 const JID = '5511999999999@s.whatsapp.net';
+const LID_JID = '123456789012345@lid';
 
 /** Socket mínimo que registra o payload enviado. */
 function makeSock(log) {
@@ -177,6 +179,115 @@ test('P2-3 edge resolveContactIdentity: cleanNumber vazio não quebra o acesso a
     const empty = contactsService.resolveContactIdentity(whatsapp, { contacts: {} }, {}, null);
     assert.equal(empty.name, null);
     assert.equal(empty.pushName, null);
+});
+
+// ---------------------------------------------------------------------
+// 3b. P3-1B (Q-5): JIDs `@lid` preservados em react/read (sem onWhatsApp).
+// ---------------------------------------------------------------------
+test('P3-1B @lid: toPhoneJid preserva JID terminado em @lid', () => {
+    assert.equal(hasJidSuffix(LID_JID), true);
+    assert.equal(toPhoneJid(LID_JID), LID_JID);
+    // Número puro continua virando @s.whatsapp.net.
+    assert.equal(toPhoneJid('5511988887777'), '5511988887777@s.whatsapp.net');
+});
+
+test('P3-1B @lid: requireTarget sem allowJid reduz @lid a dígitos; com allowJid preserva', () => {
+    const digits = new ValidationCollector('x').requireTarget('number', LID_JID);
+    assert.equal(digits, '123456789012345', 'comportamento histórico (destinatário) mantido');
+
+    const keep = new ValidationCollector('x').requireTarget('number', LID_JID, null, { allowJid: true });
+    assert.equal(keep, LID_JID);
+    const v = new ValidationCollector('x');
+    assert.equal(v.requireTarget('number', '', null, { allowJid: true }), null);
+    assert.equal(v.hasErrors, true, 'vazio ainda gera erro');
+});
+
+test('P3-1B @lid: sendReaction e markAsRead usam o JID @lid cru (sem resolução)', async () => {
+    const log = [];
+    let onWhatsAppCalls = 0;
+    const sock = makeSock(log);
+    sock.onWhatsApp = async () => { onWhatsAppCalls += 1; return []; };
+    sock.readMessages = async (keys) => { log.push({ readMessages: keys }); };
+
+    await messaging.sendReaction(sock, LID_JID, { emoji: '👍', key: { id: 'ABCD', remoteJid: LID_JID } });
+    await messaging.markAsRead(sock, [{ remoteJid: LID_JID, id: 'ABCD', participant: LID_JID }]);
+
+    assert.equal(log[0].jid, LID_JID);
+    assert.equal(log[0].payload.react.key.remoteJid, LID_JID);
+    assert.deepEqual(log[1].readMessages, [{ remoteJid: LID_JID, id: 'ABCD', participant: LID_JID }]);
+    assert.equal(onWhatsAppCalls, 0, 'nenhuma consulta onWhatsApp para chat existente');
+});
+
+// ---------------------------------------------------------------------
+// 3c. P3-1B (Q-4): vCard com ORG/EMAIL/URL + sanitização.
+// ---------------------------------------------------------------------
+test('P3-1B vCard: sem extras mantém exatamente 5 linhas (retrocompatível)', () => {
+    const lines = messaging.buildVCard('Ana', '5511999').split('\n');
+    assert.equal(lines.length, 5);
+});
+
+test('P3-1B vCard: ORG/EMAIL/URL adicionados na ordem esperada', () => {
+    const lines = messaging.buildVCard('Ana', '5511999', {
+        organization: 'ACME;Vendas',
+        email: 'ana@example.com',
+        url: 'https://example.com/ana'
+    }).split('\n');
+    assert.deepEqual(lines, [
+        'BEGIN:VCARD',
+        'VERSION:3.0',
+        'FN:Ana',
+        'ORG:ACME;Vendas',
+        'EMAIL:ana@example.com',
+        'URL:https://example.com/ana',
+        'TEL;type=CELL;type=VOICE;waid=5511999:+5511999',
+        'END:VCARD'
+    ]);
+});
+
+test('P3-1B vCard: aceita alias `org` e ignora extras vazios/inválidos', () => {
+    assert.match(messaging.buildVCard('Ana', '5511999', { org: 'AliasOrg' }), /\nORG:AliasOrg\n/);
+    const lines = messaging.buildVCard('Ana', '5511999', { organization: '   ', email: null, url: undefined }).split('\n');
+    assert.equal(lines.length, 5);
+    // `extra` inválido (string/null) não lança.
+    assert.equal(messaging.buildVCard('Ana', '5511999', null).split('\n').length, 5);
+    assert.equal(messaging.buildVCard('Ana', '5511999', 'x').split('\n').length, 5);
+});
+
+test('P3-1B vCard: ORG/EMAIL/URL não permitem injeção de linha', () => {
+    const vcard = messaging.buildVCard('Ana', '5511999', {
+        organization: 'ACME\nTEL:+5511000000000',
+        email: 'a@b.c\r\nNOTE:segredo',
+        url: 'https://x.example\n}\nEMAIL:eve@evil.example'
+    });
+    const lines = vcard.split('\n');
+    assert.equal(lines.length, 8, 'apenas as 3 propriedades opcionais esperadas (6 base + 2 extra)');
+    assert.equal(lines.filter((l) => /^TEL:/.test(l)).length, 0, 'sem TEL injetado');
+    assert.equal(lines.filter((l) => /^NOTE:/.test(l)).length, 0, 'sem NOTE injetado');
+    assert.equal(lines.filter((l) => /^EMAIL:/.test(l)).length, 1, 'apenas o EMAIL legítimo');
+    assert.equal(lines[3], 'ORG:ACME TEL:+5511000000000');
+    assert.equal(lines[4], 'EMAIL:a@b.c NOTE:segredo');
+    assert.equal(lines[5], 'URL:https://x.example } EMAIL:eve@evil.example');
+});
+
+test('P3-1B vCard: sendContact propaga organization/email/url dos contatos', async () => {
+    const log = [];
+    await messaging.sendContact(makeSock(log), JID, [{
+        fullName: 'Bruno',
+        wuid: '5511911112222',
+        organization: 'Empresa X',
+        email: 'bruno@example.com',
+        url: 'https://example.com'
+    }]);
+    const vcard = log[0].payload.contacts.contacts[0].vcard;
+    assert.match(vcard, /\nORG:Empresa X\n/);
+    assert.match(vcard, /\nEMAIL:bruno@example.com\n/);
+    assert.match(vcard, /\nURL:https:\/\/example.com\n/);
+    assert.match(vcard, /waid=5511911112222/);
+});
+
+test('P3-1B sanitizeVCardValue: remove barra invertida e colapsa espaços', () => {
+    assert.equal(messaging.sanitizeVCardValue('  A\\,B;C\r\nD  '), 'A,B;C D');
+    assert.equal(messaging.sanitizeVCardValue(null), '');
 });
 
 // ---------------------------------------------------------------------

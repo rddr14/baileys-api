@@ -7,7 +7,7 @@
  * - `better-sqlite3` é interceptado para um banco em memória antes de carregar
  *   qualquer router (nunca toca em `global_directory.db`).
  * - `UPLOADS_DIR`, `webhooks.json` e `session_settings.json` são redirecionados
- *   para diretórios temporários.
+ *   para diretórios temporários (`helpers/persistenceIsolation`, leitura E escrita).
  * - Nenhuma sessão real é conectada; as requisições usam apenas rotas que
  *   consultam estado em memória.
  */
@@ -44,24 +44,10 @@ function makeTmpDir(prefix) {
 }
 
 const UPLOADS_DIR = makeTmpDir('baileys-p03-uploads-');
-const WEBHOOKS_FILE = path.join(makeTmpDir('baileys-p03-hooks-'), 'webhooks.json');
-const SETTINGS_FILE = path.join(makeTmpDir('baileys-p03-settings-'), 'session_settings.json');
 process.env.UPLOADS_DIR = UPLOADS_DIR;
 
-const persistence = require('../src/whatsapp/persistence');
-const realGetWebhooks = persistence.getWebhooks;
-const realGetSessionSettings = persistence.getSessionSettings;
-
-function isolatedGetWebhooks() {
-    if (!fs.existsSync(WEBHOOKS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(WEBHOOKS_FILE, 'utf8')); } catch (_) { return {}; }
-}
-function isolatedGetSessionSettings() {
-    if (!fs.existsSync(SETTINGS_FILE)) return {};
-    try { return JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); } catch (_) { return {}; }
-}
-persistence.getWebhooks = isolatedGetWebhooks;
-persistence.getSessionSettings = isolatedGetSessionSettings;
+// Persistência isolada em tmp: leitura E escrita (ver `helpers/persistenceIsolation`).
+const persistenceIsolation = require('./helpers/persistenceIsolation');
 
 const { createApp } = require('../src/app');
 const apiKeyAuthModule = require('../src/apiKeyAuth');
@@ -98,8 +84,6 @@ let baseUrl;
 
 test.before(async () => {
     for (const key of Object.keys(sessions)) delete sessions[key];
-    persistence.getWebhooks = isolatedGetWebhooks;
-    persistence.getSessionSettings = isolatedGetSessionSettings;
     defaultEnv();
 
     const app = createApp();
@@ -113,8 +97,7 @@ test.after(async () => {
     if (server) {
         await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }
-    persistence.getWebhooks = realGetWebhooks;
-    persistence.getSessionSettings = realGetSessionSettings;
+    persistenceIsolation.cleanup();
     for (const key of ENV_KEYS) {
         if (originalEnv[key] === undefined) delete process.env[key];
         else process.env[key] = originalEnv[key];

@@ -71,7 +71,6 @@ function buildGraph(targetDir) {
         const deps = new Map();
         let match;
         REQUIRE_RE.lastIndex = 0;
-        // eslint-disable-next-line no-cond-assign
         while ((match = REQUIRE_RE.exec(source)) !== null) {
             const resolved = resolveLocal(file, match[1]);
             if (!resolved || !inScope.has(resolved)) continue;

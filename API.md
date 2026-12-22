@@ -41,8 +41,9 @@ API REST em Node.js baseada em [`@whiskeysockets/baileys`](https://github.com/Wh
 
 ### Autenticação por API Key (opcional)
 
-- Se **nenhuma** chave estiver configurada (`API_KEYS` / `API_KEY`), a API roda **aberta**.
-- Se houver chave(s), todas as rotas (exceto `/health` e `/docs`) passam a exigir a chave.
+- Se **nenhuma** chave admin estiver configurada (`API_KEYS` / `API_KEY`), a API roda **aberta** em desenvolvimento/teste (em `NODE_ENV=production` é fail-closed: HTTP 503).
+- Se houver chave(s) admin, todas as rotas (exceto `/health`, `/ready` e `/docs`) passam a exigir a chave.
+- **API key por sessão (P3-3C)**: é possível definir um campo `apiKey` por sessão em `session_settings.json`. Essa chave é aceita **estritamente** nas rotas pertencentes à própria `:sessionId`/`:instance` (rotas globais/admin como `/api/sessions`, `/instance/create` ou `/api/metrics` exigem a chave admin).
 - A chave é aceita em qualquer um dos cabeçalhos:
   - `x-api-key: <chave>`
   - `apikey: <chave>`
@@ -58,9 +59,9 @@ Respostas de erro de autenticação:
 
 ### Convenções gerais
 
-- Corpo das requisições: `application/json` (limite `100mb`).
+- Corpo das requisições: `application/json` (limite padrão `25mb`, configurável por `JSON_BODY_LIMIT`).
 - Uploads de arquivo (multer) usam `multipart/form-data` no campo `file`.
-- Números podem ser passados "limpos" (ex.: `556191748140`) ou como JID (`556191748140@s.whatsapp.net`). O backend resolve e corrige o JID via `onWhatsApp()` (trata números brasileiros com/sem o 9º dígito).
+- Números podem ser passados "limpos" (ex.: `5511999999999`) ou como JID (`5511999999999@s.whatsapp.net`). O backend resolve e corrige o JID via `onWhatsApp()` (trata números brasileiros com/sem o 9º dígito).
 - Mídias aceitam **URL**, **base64** ou **arquivo** (upload) conforme o endpoint.
 - A maioria das rotas de negócio exige a sessão **conectada**; caso contrário retorna `503`.
 
@@ -71,6 +72,7 @@ Respostas de erro de autenticação:
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
 | `PORT` | `3000` | Porta HTTP da API e do dashboard |
+| `BAILEYS_DATA_DIR` | raiz do projeto (no Docker: `/data`) | Diretório base de persistência dos bancos SQLite e arquivos JSON |
 | `WEBHOOK_FALLBACK_ENABLED` | `false` | Habilita URL de webhook global de fallback para sessões sem webhook próprio |
 | `WEBHOOK_FALLBACK_URL` | `http://localhost:8000/api/whatsapp/webhook` | URL global de fallback |
 | `WEBHOOK_SECRET` | — | Secret global de assinatura do webhook (opcional) |
@@ -79,6 +81,12 @@ Respostas de erro de autenticação:
 | `API_KEYS` / `API_KEY` | — | Chave(s) de API separadas por vírgula. Vazio = aberto |
 | `BUTTONS_MODE` | `smart_fallback` | Modo global padrão de botões (`smart_fallback`, `dual`, `text_only`, `button_only`) |
 | `BUTTONS_FALLBACK_TIMEOUT_MS` | `12000` | Timeout para aguardar 2º check antes do fallback |
+| `WEBHOOK_OUTBOX_ENABLED` | `false` | Habilita outbox/DLQ persistente de webhooks em SQLite WAL (`webhook_outbox.db`) |
+| `WEBHOOK_OUTBOX_DB` | `webhook_outbox.db` | Caminho do arquivo SQLite do outbox/DLQ de webhooks |
+| `WEBHOOK_OUTBOX_MAX_ATTEMPTS` | `5` | Tentativas máximas antes de mover o evento para `webhook_outbox_dlq` |
+| `PUSHNAME_INDEX_MAX_ENTRIES` | `50000` | Cap do índice em memória `jid -> pushName` |
+| `PUSHNAME_CACHE_TTL_MS` | `30000` | TTL do cache curto de `pushName` por sessão |
+| `PUSHNAME_CACHE_MAX_SESSIONS` | `500` | Cap de sessões no cache curto de `pushName` (LRU) |
 
 Webhooks por sessão são persistidos em `webhooks.json`; preferências de sessão (online/botões) em `session_settings.json`.
 
@@ -116,8 +124,10 @@ Cada item de `buttons[]`:
 
 | Método | Rota | Descrição |
 |--------|------|-----------|
-| `GET` | `/health` | Health check (sempre aberto) |
+| `GET` | `/health` | Health check / liveness (sempre aberto; retorna 503 `shutting_down` no desligamento) |
+| `GET` | `/ready` | Readiness check (sempre aberto; valida shutdown, `UPLOADS_DIR` e SQLite — 200 `ready` ou 503 `not_ready`) |
 | `GET` | `/docs` | Documentação RESTful interativa (`public/docs.html`) |
+| `GET` | `/api/metrics` | Snapshot de observabilidade autenticado (uptime, memória, sessões, SSE, webhooks, uploads) |
 
 **`GET /health`** → `200`
 ```json
@@ -263,21 +273,26 @@ Prefixo: `/api`. Todas exigem conexão.
 | `POST` | `/api/:sessionId/messages/location` | Envia localização |
 | `POST` | `/api/:sessionId/messages/poll` | Envia enquete |
 | `POST` | `/api/:sessionId/messages/contact` | Envia vCard |
-| `POST` | `/api/:sessionId/messages/react` | Reage a mensagem |
-| `POST` | `/api/:sessionId/messages/read` | Marca mensagem como lida |
+| `POST` | `/api/:sessionId/messages/react` | Reage a mensagem (aceita `@lid`) |
+| `POST` | `/api/:sessionId/messages/read` | Marca mensagem como lida (aceita `@lid`) |
+| `POST` | `/api/:sessionId/messages/edit` | Edita mensagem enviada |
+| `POST` | `/api/:sessionId/messages/delete` | Apaga mensagem para todos |
+| `POST` | `/api/:sessionId/messages/poll-votes` | Agrega votos de enquete |
+| `POST` | `/api/:sessionId/messages/sticker` | Envia sticker (URL anti-SSRF ou base64) |
+| `POST` | `/api/:sessionId/messages/ptv` | Envia vídeo redondo / PTV (URL anti-SSRF ou base64) |
 | `GET` | `/api/:sessionId/messages/download-media/:messageId` | Baixa mídia em base64 |
 
 ### `POST /api/:sessionId/messages/text`
 **Body**
 ```json
-{ "number": "556191748140", "message": "Olá!", "quotedId": "opcional", "typingDelay": 2000 }
+{ "number": "5511999999999", "message": "Olá!", "quotedId": "opcional", "typingDelay": 2000 }
 ```
 - `typingDelay` (ms): simula "digitando" antes de enviar (15000 max efetivo).
 - `quotedId`: cita a mensagem, se encontrada no store.
 
 **Resposta**
 ```json
-{ "success": true, "resolvedJid": "556191748140@s.whatsapp.net", "result": { "key": { "id": "..." } } }
+{ "success": true, "resolvedJid": "5511999999999@s.whatsapp.net", "result": { "key": { "id": "..." } } }
 ```
 `422` se o número não existir no WhatsApp.
 
@@ -293,10 +308,10 @@ Prefixo: `/api`. Todas exigem conexão.
 **Body**
 ```json
 {
-  "number": "556191748140",
+  "number": "5511999999999",
   "title": "Código de Verificação (2FA)",
   "body": "Seu código é *849201*.",
-  "footer": "Quark GPS",
+  "footer": "Minha Empresa",
   "protectionMode": "smart_fallback",
   "fallbackTimeoutMs": 12000,
   "buttons": [
@@ -315,7 +330,7 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 **Body**
 ```json
 {
-  "number": "556191748140",
+  "number": "5511999999999",
   "title": "Fatura • Pix",
   "body": "Use o botão para copiar o Pix.",
   "footer": "Pagamento automático",
@@ -328,34 +343,75 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ### `POST /api/:sessionId/messages/location`
 **Body**
 ```json
-{ "number": "556191748140", "lat": -15.79, "lng": -47.88, "name": "Escritório", "address": "Brasília - DF" }
+{ "number": "5511999999999", "lat": -15.79, "lng": -47.88, "name": "Escritório", "address": "Brasília - DF" }
 ```
 
 ### `POST /api/:sessionId/messages/poll`
 **Body**
 ```json
-{ "number": "556191748140", "name": "Melhor dia?", "values": ["Seg", "Qua", "Sex"], "selectableCount": 1 }
+{ "number": "5511999999999", "name": "Melhor dia?", "values": ["Seg", "Qua", "Sex"], "selectableCount": 1 }
 ```
 `values` exige no mínimo 2 opções.
 
 ### `POST /api/:sessionId/messages/contact`
 **Body**
 ```json
-{ "number": "556191748140", "contactName": "Fulano", "contactPhone": "5511999999999" }
+{ "number": "5511999999999", "contactName": "Fulano", "contactPhone": "5511999999999", "organization": "Empresa", "email": "fulano@empresa.com", "url": "https://empresa.com" }
 ```
+`organization`, `email` e `url` são opcionais (saneados contra injeção de linha no vCard).
 
 ### `POST /api/:sessionId/messages/react`
 **Body**
 ```json
-{ "number": "556191748140", "messageId": "3EB0...", "emoji": "👍" }
+{ "number": "5511999999999", "messageId": "3EB0...", "emoji": "👍" }
 ```
+Aceita número limpo ou JID completo (incluindo `@lid`).
 
 ### `POST /api/:sessionId/messages/read`
 **Body**
 ```json
-{ "number": "556191748140", "messageId": "3EB0..." }
+{ "number": "5511999999999", "messageId": "3EB0..." }
 ```
+Aceita número limpo ou JID completo (incluindo `@lid`).
 **Resposta**: `{ "success": true }`
+
+### `POST /api/:sessionId/messages/edit`
+**Body**
+```json
+{ "number": "5511999999999", "messageId": "3EB0...", "text": "Texto editado" }
+```
+**Resposta**: `{ "success": true, "result": { ... } }`
+
+### `POST /api/:sessionId/messages/delete`
+**Body**
+```json
+{ "number": "5511999999999", "messageId": "3EB0..." }
+```
+**Resposta**: `{ "success": true, "result": { ... } }`
+
+### `POST /api/:sessionId/messages/poll-votes`
+**Body**
+```json
+{ "number": "5511999999999", "messageId": "3EB0..." }
+```
+A mensagem da enquete precisa existir no cache/store da sessão (senão `404`).
+**Resposta**: `{ "success": true, "votes": [ ... ] }`
+
+### `POST /api/:sessionId/messages/sticker`
+**Body** (rate limit `bulk`)
+```json
+{ "number": "5511999999999", "media": "https://exemplo.com/sticker.webp" }
+```
+Aceita `media` ou `base64` (URL `http(s)` passa por validação anti-SSRF estrita).
+**Resposta**: `{ "success": true, "resolvedJid": "...", "result": { ... } }`
+
+### `POST /api/:sessionId/messages/ptv`
+**Body** (rate limit `bulk`)
+```json
+{ "number": "5511999999999", "media": "https://exemplo.com/recado.mp4" }
+```
+Envia vídeo redondo (PTV). Aceita `media` ou `base64` (URL `http(s)` com anti-SSRF estrito).
+**Resposta**: `{ "success": true, "resolvedJid": "...", "result": { ... } }`
 
 ### `GET /api/:sessionId/messages/download-media/:messageId`
 **Resposta**
@@ -375,7 +431,7 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ### `POST /api/:sessionId/presence`
 **Body**
 ```json
-{ "number": "556191748140", "action": "composing", "duration": 3000, "wait": true }
+{ "number": "5511999999999", "action": "composing", "duration": 3000, "wait": true }
 ```
 - `action`: `composing` (digitando) ou `recording` (gravando).
 - `duration` (ms): tempo até enviar `paused`.
@@ -386,9 +442,9 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 { "success": true, "action": "composing", "durationMs": 3000, "elapsedMs": 3004 }
 ```
 
-### `GET /api/:sessionId/check-number?number=556191748140`
+### `GET /api/:sessionId/check-number?number=5511999999999`
 ```json
-{ "success": true, "exists": true, "number": "556191748140", "jid": "556191748140@s.whatsapp.net" }
+{ "success": true, "exists": true, "number": "5511999999999", "jid": "5511999999999@s.whatsapp.net" }
 ```
 
 ---
@@ -407,8 +463,8 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ```json
 {
   "exists": true,
-  "jid": "556191748140@s.whatsapp.net",
-  "number": "556191748140",
+  "jid": "5511999999999@s.whatsapp.net",
+  "number": "5511999999999",
   "name": "Nome",
   "pushName": "Push",
   "pushname": "Push",
@@ -423,14 +479,14 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ```
 
 ### `GET /api/:sessionId/contacts`
-**Query params** (opcionais): `search`, `query`, `number`, `name`.
+**Query params** (opcionais): `search`, `query`, `number`, `name`, `limit`, `offset` (paginação opcional).
 **Resposta**
 ```json
 {
   "success": true,
   "count": 1,
   "contacts": [
-    { "id": "556191748140@s.whatsapp.net", "number": "556191748140", "name": "Nome", "pushName": "Push", "pushname": "Push", "crmName": null, "verifiedName": null, "lid": null, "isMyContact": true }
+    { "id": "5511999999999@s.whatsapp.net", "number": "5511999999999", "name": "Nome", "pushName": "Push", "pushname": "Push", "crmName": null, "verifiedName": null, "lid": null, "isMyContact": true }
   ]
 }
 ```
@@ -438,7 +494,7 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ### `POST /api/:sessionId/contacts/update`
 **Body**
 ```json
-{ "number": "556191748140", "name": "Nome", "pushName": "opcional" }
+{ "number": "5511999999999", "name": "Nome", "pushName": "opcional" }
 ```
 **Resposta**: `{ "success": true, "contact": { ... } }`
 
@@ -450,7 +506,7 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ### `POST /api/:sessionId/contacts/save-device`
 **Body**
 ```json
-{ "phone": "556191748140", "name": "Nome" }
+{ "phone": "5511999999999", "name": "Nome" }
 ```
 
 ---
@@ -464,11 +520,12 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 | `POST` | `/api/:sessionId/chats/fetch-history` | Solicita histórico sob demanda |
 
 ### `GET /api/:sessionId/chats`
+**Query params** (opcionais): `limit`, `offset` (paginação opcional).
 ```json
 {
   "success": true,
   "chats": [
-    { "id": "556191748140@s.whatsapp.net", "name": "Nome", "last_message": "Olá", "timestamp": 1700000000, "from_me": false, "pushname": "Push" }
+    { "id": "5511999999999@s.whatsapp.net", "name": "Nome", "last_message": "Olá", "timestamp": 1700000000, "from_me": false, "pushname": "Push" }
   ]
 }
 ```
@@ -476,14 +533,14 @@ Para `text_only` a resposta inclui `fallbackMessageIds`.
 ### `POST /api/:sessionId/chats/mark-unread`
 **Body**
 ```json
-{ "number": "556191748140" }
+{ "number": "5511999999999" }
 ```
 Também aceita `chat`. **Resposta**: `{ "success": true, "jid": "..." }`
 
 ### `POST /api/:sessionId/chats/fetch-history`
 **Body**
 ```json
-{ "jid": "556191748140@s.whatsapp.net", "count": 50 }
+{ "jid": "5511999999999@s.whatsapp.net", "count": 50 }
 ```
 
 ---
@@ -499,6 +556,7 @@ Também aceita `chat`. **Resposta**: `{ "success": true, "jid": "..." }`
 | `POST` | `/api/:sessionId/groups/:groupJid/participants` | add/remove/promote/demote |
 
 ### `GET /api/:sessionId/groups`
+**Query params** (opcionais): `limit`, `offset` (paginação opcional).
 ```json
 { "success": true, "groups": [ { "id": "1203...@g.us", "name": "Grupo", "subject": "Grupo", "owner": "...", "creation": 1700000000, "size": 5, "participants": [] } ] }
 ```
@@ -516,7 +574,7 @@ Também aceita `chat`. **Resposta**: `{ "success": true, "jid": "..." }`
 ### `POST /api/:sessionId/groups/create`
 **Body**
 ```json
-{ "subject": "Novo Grupo", "participants": ["556191748140", "5511999999999"] }
+{ "subject": "Novo Grupo", "participants": ["5511999999999", "5511999999999"] }
 ```
 
 ### `POST /api/:sessionId/groups/:groupJid/participants`
@@ -561,10 +619,10 @@ Também aceita `chat`. **Resposta**: `{ "success": true, "jid": "..." }`
 ```
 
 ### `POST /api/:sessionId/labels/chat/add` | `.../chat/remove`
-**Body**: `{ "number": "556191748140", "labelId": "1" }` → `{ "success": true }`
+**Body**: `{ "number": "5511999999999", "labelId": "1" }` → `{ "success": true }`
 
 ### `POST /api/:sessionId/labels/message/add` | `.../message/remove`
-**Body**: `{ "number": "556191748140", "messageId": "3EB0...", "labelId": "1" }` → `{ "success": true }`
+**Body**: `{ "number": "5511999999999", "messageId": "3EB0...", "labelId": "1" }` → `{ "success": true }`
 
 ---
 
@@ -581,10 +639,10 @@ WhatsApp Business — catálogo, coleções e produtos.
 | `POST` | `/api/:sessionId/product-delete` | Exclui produto(s) |
 
 ### `POST /api/:sessionId/catalog`
-**Body**: `{ "number": "556191748140", "limit": 10 }` (sem `number` usa o próprio número da sessão)
+**Body**: `{ "number": "5511999999999", "limit": 10 }` (sem `number` usa o próprio número da sessão)
 
 ### `POST /api/:sessionId/collections`
-**Body**: `{ "number": "556191748140", "limit": 20 }`
+**Body**: `{ "number": "5511999999999", "limit": 20 }`
 
 ### `POST /api/:sessionId/product-create`
 **Body**
@@ -687,6 +745,49 @@ Unifica texto e mídia. **Body**: `{ "type": "text", "text": "..." }` ou `{ "typ
 ## 17. Diretório Global / CRM (nativo)
 
 Diretório unificado de identidades (LID ↔ PN, nomes CRM, push names) persistido em `global_directory.db`.
+É um **cache compartilhado por todas as sessões** — um nome gravado por uma sessão pode ser visto pelas outras.
+
+### Tabela `identities` (colunas)
+
+| Coluna | Tipo | Descrição |
+|--------|------|-----------|
+| `phone_e164` | TEXT PK | Telefone apenas dígitos |
+| `addressbook_name` | TEXT | Nome da agenda do aparelho WhatsApp |
+| `push_name` | TEXT | pushName do contato |
+| `crm_name` | TEXT | Nome do CRM |
+| `verified_name` | TEXT | Nome verificado (Business) |
+| `lid` | TEXT | Linked ID |
+| `jid` | TEXT | JID completo (`5561...@s.whatsapp.net`) |
+| `is_business` | INTEGER | 0 ou 1 |
+| `updated_at` | INTEGER | Timestamp da última atualização |
+| `source_session` | TEXT | **P3-3:** sessão que gravou (ex: `sessao_a`) |
+| `source_type` | TEXT | **P3-3:** `agenda` \| `vcard` \| `message` \| `manual` |
+| `expires_at` | INTEGER | **P3-3:** expiração TTL (null = sem expiração) |
+
+### Prioridade de leitura do `name` (P3-3)
+
+Ao consultar `GET /api/:sessionId/profile/:phone` ou `GET /api/:sessionId/group-members?groupId=...`, a ordem de resolução do nome é:
+
+```
+sessionContact?.name || sessionContact?.notify || dir?.name || null
+```
+
+Onde `sessionContact` é a agenda local da sessão e `dir` é o registro no diretório global. Isso evita que um nome antigo do global sobrescreva o dado real da sessão.
+
+### TTL por fonte de gravação (P3-3)
+
+| Fonte | source_type | TTL |
+|-------|-------------|-----|
+| Agenda do aparelho | `agenda` | 30 dias |
+| vCard recebido | `vcard` | 7 dias |
+| pushName de mensagem | `message` | 30 dias |
+| Salvamento manual | `manual` | Sem expiração |
+
+### Regras de sobrescrita (P3-3)
+
+- Se o registro **não tem** `source_session` (órfano), qualquer sessão pode sobrescrever.
+- Se o registro já tem `source_session` diferente da atual, **não sobrescreve** `addressbook_name` (evita que sessão A apague o nome da sessão B).
+- Se `source_session` for igual à atual, sobrescreve normalmente.
 
 | Método | Rota | Descrição |
 |--------|------|-----------|
@@ -697,7 +798,7 @@ Diretório unificado de identidades (LID ↔ PN, nomes CRM, push names) persisti
 ### `POST /api/directory/sync-crm`
 **Body**
 ```json
-{ "records": [ { "phone": "556191748140", "name": "Cliente", "crmName": "Cliente CRM", "crmContext": {} } ] }
+{ "records": [ { "phone": "5511999999999", "name": "Cliente", "crmName": "Cliente CRM", "crmContext": {} } ] }
 ```
 **Resposta**
 ```json
@@ -854,18 +955,21 @@ Se `enabled=false` ou sem `url`, o webhook é removido.
 | `POST` | `/message/forwardMessages/:instance` | Encaminhar (alias) |
 | `POST` | `/message/sendButtons/:instance` | Botões interativos |
 | `POST` | `/message/sendStatus/:instance` | Status/story |
+| `POST` | `/message/getPollVote/:instance` | Agrega votos de enquete |
+| `POST` | `/message/sendSticker/:instance` | Sticker (URL anti-SSRF ou base64) |
+| `POST` | `/message/sendPtv/:instance` | Vídeo redondo / PTV (URL anti-SSRF ou base64) |
 
 #### `POST /message/sendText/:instance`
 **Body**
 ```json
-{ "number": "556191748140", "text": "Olá!", "delay": 2000, "options": { "quoted": { "key": { "id": "..." } } } }
+{ "number": "5511999999999", "text": "Olá!", "delay": 2000, "options": { "quoted": { "key": { "id": "..." } } } }
 ```
 Aceita `text` | `textMessage.text` | `message`. Citação via `quoted.key.id`, `options.quoted.key.id` ou `quotedId`.
 
 #### `POST /message/sendMedia/:instance`
 **Body**
 ```json
-{ "number": "556191748140", "mediatype": "image", "media": "https://..." | "data:...;base64,...", "caption": "...", "fileName": "...", "mimetype": "..." }
+{ "number": "5511999999999", "mediatype": "image", "media": "https://..." | "data:...;base64,...", "caption": "...", "fileName": "...", "mimetype": "..." }
 ```
 `mediatype`: `image`, `video`, `audio`, `document`.
 
@@ -914,6 +1018,17 @@ Aceita `body` ou `description` como texto principal. Retorna o objeto `msg` (com
 ```
 Para mídia: `type` = `image`|`video`|`audio` e `content` = URL ou base64.
 
+#### `POST /message/getPollVote/:instance`
+**Body**: `{ "messageId": "3EB0..." }` (ou `{ "message": { "key": { "id": "3EB0..." } } }`).
+A mensagem precisa existir no cache/store da sessão (senão `404`).
+**Resposta**: `{ "votes": [ ... ] }`
+
+#### `POST /message/sendSticker/:instance`
+**Body** (rate limit `bulk`): `{ "number": "5511999999999", "sticker": "https://exemplo.com/sticker.webp" }` (URL `http(s)` com anti-SSRF estrito ou base64).
+
+#### `POST /message/sendPtv/:instance`
+**Body** (rate limit `bulk`): `{ "number": "5511999999999", "video": "https://exemplo.com/recado.mp4" }` (aceita `video` ou `media`, URL `http(s)` com anti-SSRF estrito ou base64).
+
 ### 19.4 Chat e Presença
 
 | Método | Rota | Descrição |
@@ -922,8 +1037,10 @@ Para mídia: `type` = `image`|`video`|`audio` e `content` = URL ou base64.
 | `POST` | `/chat/sendPresence/:instance` | Presença (digitando/gravando) |
 | `POST` | `/chat/markMessageAsRead/:instance` | Marca como lida |
 | `POST` | `/chat/markChatUnread/:instance` | Marca chat como não lido |
-| `POST` | `/chat/findChats/:instance` | Lista chats |
-| `POST`/`GET` | `/chat/findContacts/:instance` | Busca contatos |
+| `POST` | `/chat/updateMessage/:instance` | Edita mensagem enviada |
+| `POST` | `/chat/deleteMessageForEveryone/:instance` | Apaga mensagem para todos |
+| `POST` | `/chat/findChats/:instance` | Lista chats (`limit`/`offset` opcionais) |
+| `POST`/`GET` | `/chat/findContacts/:instance` | Busca contatos (`limit`/`offset` opcionais) |
 | `POST` | `/chat/updateContact/:instance` | Atualiza nome local |
 | `POST` | `/chat/syncContacts/:instance` | Ressincroniza contatos |
 | `POST` | `/chat/fetchHistoryOnDemand/:instance` | Histórico sob demanda |
@@ -935,10 +1052,10 @@ Para mídia: `type` = `image`|`video`|`audio` e `content` = URL ou base64.
 | `POST` | `/chat/fetchProfileStatus/:instance` | Consulta recado |
 
 #### `POST /chat/whatsappNumbers/:instance`
-**Body**: `{ "numbers": ["556191748140", "5511999999999"] }`
+**Body**: `{ "numbers": ["5511999999999", "5511999999999"] }`
 **Resposta**
 ```json
-[ { "jid": "556191748140@s.whatsapp.net", "exists": true, "number": "556191748140", "name": "Nome", "pushName": "Push", "pushname": "Push", "crmName": null, "lid": null } ]
+[ { "jid": "5511999999999@s.whatsapp.net", "exists": true, "number": "5511999999999", "name": "Nome", "pushName": "Push", "pushname": "Push", "crmName": null, "lid": null } ]
 ```
 
 #### `POST /chat/sendPresence/:instance`
@@ -952,9 +1069,18 @@ Para mídia: `type` = `image`|`video`|`audio` e `content` = URL ou base64.
 → `{ "status": "SUCCESS" }`
 
 #### `POST /chat/markChatUnread/:instance`
-**Body**: `{ "chat": "556191748140" }` → `{ "status": "SUCCESS" }`
+**Body**: `{ "chat": "5511999999999" }` → `{ "status": "SUCCESS" }`
+
+#### `POST /chat/updateMessage/:instance`
+**Body**: `{ "number": "5511999999999", "key": { "id": "3EB0...", "remoteJid": "5511999999999@s.whatsapp.net", "fromMe": true }, "text": "Texto editado" }`
+Também aceita `messageId` no lugar de `key.id`.
+
+#### `POST /chat/deleteMessageForEveryone/:instance`
+**Body**: `{ "number": "5511999999999", "key": { "id": "3EB0...", "remoteJid": "5511999999999@s.whatsapp.net", "fromMe": true } }`
+Também aceita `messageId` no lugar de `key.id`.
 
 #### `POST /chat/findChats/:instance`
+Aceita query/body opcionais `limit` e `offset` para paginação.
 **Resposta**
 ```json
 [
@@ -963,8 +1089,8 @@ Para mídia: `type` = `image`|`video`|`audio` e `content` = URL ou base64.
 ```
 
 #### `POST|GET /chat/findContacts/:instance`
-**Body** (opcional): `{ "where": { "name": "...", "number": "...", "id": "..." }, "query": "..." }`
-Também aceita `search`, `name`, `number` por query string. Resolve online via `onWhatsApp` quando busca por número e não há match local.
+**Body** (opcional): `{ "where": { "name": "...", "number": "...", "id": "..." }, "query": "...", "limit": 50, "offset": 0 }`
+Também aceita `search`, `name`, `number`, `limit` e `offset` por query string. Resolve online via `onWhatsApp` quando busca por número e não há match local.
 ```json
 [ { "id": "...", "remoteJid": "...", "number": "...", "pushName": "...", "pushname": "...", "name": "...", "crmName": null, "verifiedName": null, "lid": null, "isMyContact": false } ]
 ```
@@ -1014,6 +1140,7 @@ Também aceita `search`, `name`, `number` por query string. Resolve online via `
 | `POST` | `/group/updateParticipant/:instance` | add/remove/promote/demote |
 
 #### `GET /group/fetchAllGroups/:instance`
+Query params opcionais: `getParticipants=true`, `limit`, `offset`.
 ```json
 [ { "id": "1203...@g.us", "subject": "Grupo", "name": "Grupo", "owner": "...", "creation": 1700000000, "size": 5, "participants": null } ]
 ```
